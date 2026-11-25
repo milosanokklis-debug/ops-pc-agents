@@ -31,7 +31,29 @@ export interface LastRun extends RunRecord {
   pending: number;
 }
 
+/** A queued hub call that is not a task upsert (a proposal, a conversation message), keyed for dedupe. */
+export interface SendRow {
+  key: string;
+  agent: string;
+  method: string;
+  /** Path under the device base (/d/v1), e.g. "/proposals". */
+  path: string;
+  body: unknown;
+  version: number;
+  queued_at: string;
+  delivered_at: string | null;
+  last_error: string | null;
+  /** The hub's answer once delivered. */
+  response: unknown;
+}
+
 export interface Store {
+  /** Queues a hub call under a unique key; a later queue with the same key replaces a pending one. */
+  queueSend(agent: string, key: string, method: string, path: string, body: unknown): void;
+  pendingSends(agent?: string): SendRow[];
+  getSend(key: string): SendRow | null;
+  markSendDelivered(key: string, version: number, response: unknown): void;
+  markSendError(key: string, error: string): void;
   queue(agent: string, task: TaskInput): void;
   pending(agent?: string): OutboxRow[];
   markDelivered(source: string, source_id: string, version: number): void;
@@ -54,11 +76,15 @@ CREATE TABLE IF NOT EXISTS outbox (
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, scope TEXT NOT NULL,
   started_at TEXT NOT NULL, finished_at TEXT NOT NULL, seen INTEGER NOT NULL, delivered INTEGER NOT NULL, error TEXT);
+CREATE TABLE IF NOT EXISTS sends (
+  key TEXT PRIMARY KEY, agent TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, body TEXT NOT NULL,
+  version INTEGER NOT NULL, queued_at TEXT NOT NULL, delivered_at TEXT, last_error TEXT, response TEXT);
 CREATE TABLE IF NOT EXISTS state (
   agent TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (agent, key));
 `;
 
 type Raw = Omit<OutboxRow, "body"> & { body: string };
+type RawSend = Omit<SendRow, "body" | "response"> & { body: string; response: string | null };
 
 export function openStore(dbFile: string): Store {
   const dir = dirname(dbFile);
@@ -72,7 +98,32 @@ export function openStore(dbFile: string): Store {
   const now = () => new Date().toISOString();
   const row = (r: Raw): OutboxRow => ({ ...r, body: JSON.parse(r.body) as TaskInput });
 
+  const sendRow = (r: RawSend): SendRow => ({ ...r, body: JSON.parse(r.body), response: r.response === null ? null : JSON.parse(r.response) });
+
   return {
+    queueSend(agent, key, method, path, body) {
+      db.prepare(
+        `INSERT INTO sends (key, agent, method, path, body, version, queued_at, delivered_at, last_error, response)
+         VALUES (?, ?, ?, ?, ?, 1, ?, NULL, NULL, NULL)
+         ON CONFLICT (key) DO UPDATE SET agent=excluded.agent, method=excluded.method, path=excluded.path, body=excluded.body,
+           version=sends.version+1, queued_at=excluded.queued_at, delivered_at=NULL, last_error=NULL, response=NULL`,
+      ).run(key, agent, method, path, JSON.stringify(body), now());
+    },
+    pendingSends(agent) {
+      const sql = "SELECT * FROM sends WHERE delivered_at IS NULL" + (agent ? " AND agent=?" : "") + " ORDER BY queued_at, key";
+      const rows = (agent ? db.prepare(sql).all(agent) : db.prepare(sql).all()) as unknown as RawSend[];
+      return rows.map(sendRow);
+    },
+    getSend(key) {
+      const r = db.prepare("SELECT * FROM sends WHERE key=?").get(key) as unknown as RawSend | undefined;
+      return r ? sendRow(r) : null;
+    },
+    markSendDelivered(key, version, response) {
+      db.prepare("UPDATE sends SET delivered_at=?, last_error=NULL, response=? WHERE key=? AND version=?").run(now(), JSON.stringify(response ?? null), key, version);
+    },
+    markSendError(key, error) {
+      db.prepare("UPDATE sends SET last_error=? WHERE key=?").run(error, key);
+    },
     queue(agent, t) {
       db.prepare(
         `INSERT INTO outbox (source, source_id, agent, body, version, queued_at, delivered_at, last_error)

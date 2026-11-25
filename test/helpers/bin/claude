@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Fake `claude` for tests. Records argv (one per line), env and stdin under $FAKE_CLAUDE_DIR.
-# FAKE_CLAUDE_MODE: ok (default: prints $FAKE_CLAUDE_DIR/reply.json as structured_output) | exit | nonjson | null | is_error
+# Call n also keeps argv-<n> and stdin-<n>, and answers reply-<n>.json when it exists, else reply.json.
+# FAKE_CLAUDE_MODE: ok (default: prints the reply as structured_output) | exit | nonjson | null | is_error
 set -euo pipefail
 d="${FAKE_CLAUDE_DIR:?}"; mkdir -p "$d"
 n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/count"
-printf '%s\n' "$@" > "$d/argv"
+printf '%s\n' "$@" > "$d/argv"; cat "$d/argv" > "$d/argv-$n"
 env > "$d/env"
-cat > "$d/stdin"
+cat > "$d/stdin"; cat "$d/stdin" > "$d/stdin-$n"
+reply="$d/reply.json"; [ -f "$d/reply-$n.json" ] && reply="$d/reply-$n.json"
 case "${FAKE_CLAUDE_MODE:-ok}" in
   exit) echo "boom" >&2; exit 3 ;;
   nonjson) echo "not json at all" ;;
   null) echo "null" ;;
   is_error) echo '{"type":"result","subtype":"error_max_turns","is_error":true,"result":"x"}' ;;
-  ok) printf '{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":%s}\n' "$(cat "$d/reply.json")" ;;
+  ok) printf '{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":%s}\n' "$(cat "$reply")" ;;
 esac

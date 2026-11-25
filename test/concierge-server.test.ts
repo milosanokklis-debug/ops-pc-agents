@@ -1,0 +1,235 @@
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { main } from "../src/cli.ts";
+import { loadPrivateKey, publicKeyOf, setDevice } from "../src/common/device.ts";
+import { startFakeHub, type FakeHub } from "./helpers/fake-hub.ts";
+import { testEnv, captureIo } from "./helpers/env.ts";
+
+const TEAM = "exampleteam";
+const ISS = `https://${TEAM}.cloudflareaccess.com`;
+const CERTS = `${ISS}/cdn-cgi/access/certs`;
+const AUD = "aud-0123456789abcdef";
+
+const closers: (() => Promise<void>)[] = [];
+after(() => Promise.allSettled(closers.map((c) => c())));
+
+const b64u = (b: ArrayBuffer | Uint8Array | string) =>
+  Buffer.from(typeof b === "string" ? b : b instanceof Uint8Array ? b : new Uint8Array(b)).toString("base64url");
+
+async function rsaKey(kid: string) {
+  const pair = (await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"],
+  )) as CryptoKeyPair;
+  const jwk = { ...(await crypto.subtle.exportKey("jwk", pair.publicKey)), kid, alg: "RS256", use: "sig" };
+  return { kid, privateKey: pair.privateKey, jwk };
+}
+type Key = Awaited<ReturnType<typeof rsaKey>>;
+
+async function jwt(key: Key, claims: Record<string, unknown>, header: Record<string, unknown> = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  const h = b64u(JSON.stringify({ alg: "RS256", kid: key.kid, typ: "JWT", ...header }));
+  const p = b64u(JSON.stringify({ iss: ISS, aud: [AUD], exp: now + 300, iat: now, email: "owner@example.test", ...claims }));
+  const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key.privateKey, new TextEncoder().encode(`${h}.${p}`));
+  return `${h}.${p}.${b64u(sig)}`;
+}
+
+async function setup() {
+  const t = testEnv();
+  await main(["device", "init"], captureIo(t.env));
+  const hub: FakeHub = await startFakeHub({ id: "dev-1", publicKey: await publicKeyOf(loadPrivateKey(t.env)!) });
+  closers.push(() => hub.close());
+  setDevice(t.env, "dev-1", hub.url);
+  hub.route = (method, path) => {
+    if (method === "GET" && path === "/d/v1/quick/today") return [200, { text: "", items: [{ type: "task", id: "t-a", title: "Read chapter 4", due_at: null }] }];
+    if (method === "POST" && path === "/d/v1/proposals") return [200, { id: "p-1" }];
+    return null;
+  };
+  const claudeDir = join(t.root, "claude");
+  mkdirSync(claudeDir);
+  writeFileSync(join(claudeDir, "reply.json"), JSON.stringify({ say: "Here is today.", actions: [{ name: "query_tasks", args: { which: "today" } }] }));
+  const sysbin = join(t.root, "sysbin");
+  mkdirSync(sysbin);
+  const sysLog = join(t.root, "systemctl.log");
+  writeFileSync(join(sysbin, "systemctl"), `#!/usr/bin/env bash\necho "$*" >> ${sysLog}\n`);
+  chmodSync(join(sysbin, "systemctl"), 0o755);
+  const key = await rsaKey("k1");
+  let certsFetched = 0;
+  // Cloudflare's certs endpoint is answered here; everything else (the fake hub) goes to the real fetch.
+  const f: typeof fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url === CERTS) {
+      certsFetched++;
+      return new Response(JSON.stringify({ keys: [key.jwk] }), { headers: { "content-type": "application/json" } });
+    }
+    return globalThis.fetch(input, init);
+  };
+  const env: Record<string, string | undefined> = {
+    ...t.env,
+    PATH: `${sysbin}:${t.env.PATH}`,
+    FAKE_CLAUDE_DIR: claudeDir,
+    OPS_PC_ACCESS_TEAM: TEAM,
+    OPS_PC_CONCIERGE_AUD: AUD,
+  };
+  return { t, hub, env, f, key, claudeDir, sysLog, certsFetched: () => certsFetched };
+}
+
+const modelCalls = (dir: string) => (existsSync(join(dir, "count")) ? Number(readFileSync(join(dir, "count"), "utf8")) : 0);
+
+type ServerModule = typeof import("../src/concierge/server.ts");
+async function serverModule(): Promise<ServerModule> {
+  const m = await import("../src/concierge/server.ts").catch(() => null);
+  assert.ok(m, "src/concierge/server.ts is missing");
+  return m;
+}
+
+async function serve(env: Record<string, string | undefined>, f: typeof fetch) {
+  const { startServer } = await serverModule();
+  const s = await startServer(env, f, 0);
+  closers.push(() => s.close());
+  return s;
+}
+
+const post = (url: string, path: string, body: unknown, token?: string) =>
+  fetch(url + path, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(token ? { "cf-access-jwt-assertion": token } : {}) },
+    body: JSON.stringify(body),
+  });
+
+test("AC-6.1 no token, a bad signature, wrong aud, wrong iss or an expired token get 401 and no model call", async () => {
+  const s0 = await setup();
+  const s = await serve(s0.env, s0.f);
+  const other = await rsaKey("k1"); // same kid, different key: the signature does not verify
+  const now = Math.floor(Date.now() / 1000);
+  const good = await jwt(s0.key, {});
+  const [h, p] = good.split(".");
+  const bad: [string, string | undefined][] = [
+    ["none", undefined],
+    ["garbage", "not.a.jwt"],
+    ["bad signature", await jwt(other, {})],
+    ["tampered payload", `${h}.${b64u(JSON.stringify({ iss: ISS, aud: [AUD], exp: now + 9999, email: "x@example.test" }))}.${good.split(".")[2]}`],
+    ["wrong aud", await jwt(s0.key, { aud: ["someone-else"] })],
+    ["wrong iss", await jwt(s0.key, { iss: "https://evil.cloudflareaccess.com" })],
+    ["expired", await jwt(s0.key, { exp: now - 10 })],
+    ["no exp", await jwt(s0.key, { exp: undefined })],
+    ["alg none", `${b64u(JSON.stringify({ alg: "none", kid: "k1" }))}.${p}.`],
+    ["alg HS256", await jwt(s0.key, {}, { alg: "HS256" })],
+    ["unknown kid", await jwt(s0.key, {}, { kid: "k9" })],
+  ];
+  for (const [name, token] of bad) {
+    const r = await post(s.url, "/message", { conversation_id: "c1", text: "What needs to be done today?" }, token);
+    assert.equal(r.status, 401, name);
+  }
+  assert.equal(modelCalls(s0.claudeDir), 0);
+  assert.equal(s0.hub.requests.length, 0);
+});
+
+test("AC-6.2 a valid token gets 200 with the reply", async () => {
+  const s0 = await setup();
+  const s = await serve(s0.env, s0.f);
+  const r = await post(s.url, "/message", { conversation_id: "c1", text: "What needs to be done today?" }, await jwt(s0.key, {}));
+  assert.equal(r.status, 200);
+  const body = (await r.json()) as { reply: string };
+  assert.match(body.reply, /Read chapter 4/);
+  assert.match(body.reply, /Here is today\./);
+  // A second request reuses the cached keys.
+  const r2 = await post(s.url, "/message", { conversation_id: "c1", text: "and now?" }, await jwt(s0.key, { aud: AUD }));
+  assert.equal(r2.status, 200);
+  assert.equal(s0.certsFetched(), 1);
+});
+
+test("AC-6.2 a valid token with a bad body gets 400 and no model call", async () => {
+  const s0 = await setup();
+  const s = await serve(s0.env, s0.f);
+  const token = await jwt(s0.key, {});
+  for (const body of [{}, { conversation_id: "../x", text: "hi" }, { conversation_id: "c1", text: "" }, { conversation_id: "c1", text: "x".repeat(20_000) }]) {
+    const r = await post(s.url, "/message", body, token);
+    assert.equal(r.status, 400, JSON.stringify(body).slice(0, 80));
+  }
+  assert.equal(modelCalls(s0.claudeDir), 0);
+});
+
+test("AC-6.3 concierge serve refuses to start without OPS_PC_ACCESS_TEAM or OPS_PC_CONCIERGE_AUD", async () => {
+  const s0 = await setup();
+  for (const unset of ["OPS_PC_ACCESS_TEAM", "OPS_PC_CONCIERGE_AUD"]) {
+    const io = captureIo({ ...s0.env, [unset]: undefined, OPS_PC_CONCIERGE_PORT: "0" });
+    const rc = await main(["concierge", "serve"], io);
+    assert.equal(rc, 1, unset);
+    assert.match(io.errors.join("\n"), new RegExp(unset));
+  }
+  const { startServer } = await serverModule();
+  await assert.rejects(() => startServer({ ...s0.env, OPS_PC_CONCIERGE_AUD: "" }, s0.f, 0), /OPS_PC_CONCIERGE_AUD/);
+});
+
+test("AC-6.4 the server listens on 127.0.0.1 only", async () => {
+  const s0 = await setup();
+  const s = await serve(s0.env, s0.f);
+  assert.equal(s.address, "127.0.0.1");
+  assert.match(s.url, /^http:\/\/127\.0\.0\.1:\d+$/);
+});
+
+test("AC-6.6 POST /run/email with a valid token starts the email feed; without one, 401", async () => {
+  const s0 = await setup();
+  const s = await serve(s0.env, s0.f);
+  const no = await post(s.url, "/run/email", {});
+  assert.equal(no.status, 401);
+  assert.ok(!existsSync(s0.sysLog), "systemctl ran without a token");
+  const ok = await post(s.url, "/run/email", {}, await jwt(s0.key, {}));
+  assert.equal(ok.status, 200);
+  assert.match(readFileSync(s0.sysLog, "utf8"), /--user start .*ops-pc-email\.service/);
+  assert.equal((await post(s.url, "/nope", {}, await jwt(s0.key, {}))).status, 404);
+});
+
+test("AC-6.5 concierge ask --print reads but changes nothing in the hub, and keeps no history", async () => {
+  const s0 = await setup();
+  writeFileSync(join(s0.claudeDir, "reply.json"), JSON.stringify({ say: "OK.", actions: [
+    { name: "query_tasks", args: { which: "today" } },
+    { name: "propose_calendar_change", args: { kind: "add", title: "Gym at 6" } },
+    { name: "run_email_now", args: {} },
+  ] }));
+  const io = captureIo(s0.env, { fetch: s0.f });
+  const rc = await main(["concierge", "ask", "--print", "--conversation", "p1", "plan my day"], io);
+  assert.equal(rc, 0, io.errors.join("\n"));
+  const out = io.lines.join("\n");
+  assert.match(out, /Read chapter 4/);
+  assert.match(out, /print/i);
+  assert.deepEqual(s0.hub.requests.map((q) => q.method), ["GET"]);
+  assert.ok(!existsSync(s0.sysLog), "print mode started the email feed");
+  writeFileSync(join(s0.claudeDir, "reply.json"), JSON.stringify({ say: "Hi.", actions: [] }));
+  assert.equal(await main(["concierge", "ask", "--conversation", "p1", "again"], captureIo(s0.env, { fetch: s0.f })), 0);
+  assert.doesNotMatch(readFileSync(join(s0.claudeDir, "stdin"), "utf8"), /plan my day/);
+});
+
+test("AC-6.5 concierge status needs no hub and says history is local", async () => {
+  const s0 = await setup();
+  await s0.hub.close();
+  const io = captureIo(s0.env);
+  const rc = await main(["concierge", "status"], io);
+  assert.equal(rc, 0, io.errors.join("\n"));
+  const out = io.lines.join("\n");
+  assert.match(out, /history: local/i);
+  assert.match(out, /access token: not set/i);
+  assert.match(out, new RegExp(AUD));
+});
+
+test("AC-6.7 concierge setup-token stores the service token from stdin and never prints it", async () => {
+  const s0 = await setup();
+  const id = "1234abcd.access";
+  const secret = "s3cr3t-value-xyz";
+  const io = captureIo(s0.env, { stdin: async () => `${id}\n${secret}\n` });
+  const rc = await main(["concierge", "setup-token"], io);
+  assert.equal(rc, 0, io.errors.join("\n"));
+  const all = [...io.lines, ...io.errors].join("\n");
+  assert.doesNotMatch(all, /s3cr3t-value-xyz/);
+  assert.doesNotMatch(all, /1234abcd/);
+  const st = captureIo(s0.env);
+  await main(["concierge", "status"], st);
+  assert.match(st.lines.join("\n"), /access token: set/i);
+  assert.doesNotMatch(st.lines.join("\n"), /s3cr3t/);
+  const bad = captureIo(s0.env, { stdin: async () => "only-one-line\n" });
+  assert.equal(await main(["concierge", "setup-token"], bad), 2);
+});

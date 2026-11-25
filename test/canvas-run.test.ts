@@ -93,7 +93,7 @@ test("AC-7.2 run twice: the hub holds each task once and status shows seen and d
   await c.hub.close();
 });
 
-test("AC-7.3 a sign-in page: exit non-zero with a sign-in error, nothing queued or delivered, status shows it", async () => {
+test("AC-7.3 a sign-in page: exit non-zero with a sign-in error, no assignment queued or delivered, status shows it", async () => {
   const c = await setup();
   fc.mode = "login";
   const r = await run(c.env, "run");
@@ -101,7 +101,8 @@ test("AC-7.3 a sign-in page: exit non-zero with a sign-in error, nothing queued 
   assert.notEqual(r.rc, 0);
   assert.match(r.err, /sign-in/);
   assert.equal(pending(c), 0);
-  assert.equal(c.hub.calls.length, 0);
+  // pc-agents-more AC-3.3: only the feed-health task goes to the hub.
+  assert.deepEqual(c.hub.calls.map((t) => t.source_id.split(":")[0]), ["feed-health"]);
   const s = await run(c.env, "status");
   assert.match(s.out, /sign-in/);
   await c.hub.close();

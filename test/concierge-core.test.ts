@@ -1,0 +1,272 @@
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { main } from "../src/cli.ts";
+import { loadPrivateKey, publicKeyOf, setDevice } from "../src/common/device.ts";
+import { secretStore } from "../src/common/secrets.ts";
+import { startFakeHub, type FakeHub } from "./helpers/fake-hub.ts";
+import { startFakePerson } from "./helpers/fake-person.ts";
+import { testEnv, captureIo } from "./helpers/env.ts";
+
+// Made-up tasks and calendar blocks.
+const TODAY = {
+  text: "2 tasks and 1 block today",
+  items: [
+    { type: "task", id: "t-a", title: "Read chapter 4", due_at: "2026-11-25T23:59:00Z" },
+    { type: "block", id: "b-1", title: "Study block", start_at: "2026-11-25T14:00:00Z", end_at: "2026-11-25T15:00:00Z" },
+    { type: "task", id: "t-b", title: "Lab report draft", due_at: null },
+  ],
+};
+
+const hubs: FakeHub[] = [];
+const closers: (() => Promise<void>)[] = [];
+after(() => Promise.allSettled([...hubs.map((h) => h.close()), ...closers.map((c) => c())]));
+
+async function setup() {
+  const t = testEnv();
+  await main(["device", "init"], captureIo(t.env));
+  const hub = await startFakeHub({ id: "dev-1", publicKey: await publicKeyOf(loadPrivateKey(t.env)!) });
+  hubs.push(hub);
+  setDevice(t.env, "dev-1", hub.url);
+  hub.route = (method, path) => {
+    if (method === "GET" && path === "/d/v1/quick/today") return [200, TODAY];
+    if (method === "GET" && path === "/d/v1/quick/next") return [200, { text: "next", items: [TODAY.items[0]] }];
+    if (method === "GET" && path.startsWith("/d/v1/tasks?")) return [200, []];
+    if (method === "GET" && path.startsWith("/d/v1/schedule?")) return [200, { blocks: [] }];
+    if (method === "POST" && /^\/d\/v1\/tasks\/[^/]+\/progress$/.test(path)) return [200, { id: path.split("/")[4], status: "done" }];
+    if (method === "POST" && path === "/d/v1/proposals") return [200, { id: "p-1", state: "pending" }];
+    if (method === "POST" && path === "/v1/jobs") return [200, { id: "j-1", state: "ready" }];
+    if (method === "POST" && path.startsWith("/v1/questions/")) return [200, { id: "j-2" }];
+    return null;
+  };
+  // Person-only routes (/v1) are served apart here; in production OPS_PC_PERSON_URL is unset and they use the hub URL.
+  const person = await startFakePerson(hub);
+  closers.push(() => person.close());
+  const claudeDir = join(t.root, "claude");
+  mkdirSync(claudeDir);
+  const env: Record<string, string | undefined> = { ...t.env, FAKE_CLAUDE_DIR: claudeDir, ANTHROPIC_API_KEY: "sk-should-not-pass", OPS_PC_PERSON_URL: person.url };
+  return { t, hub, env, claudeDir };
+}
+
+/** Writes the stub model's answer for call n (1-based). */
+const reply = (dir: string, n: number, say: string, actions: unknown[] = []) =>
+  writeFileSync(join(dir, `reply-${n}.json`), JSON.stringify({ say, actions }));
+const calls = (dir: string) => (existsSync(join(dir, "count")) ? Number(readFileSync(join(dir, "count"), "utf8")) : 0);
+const stdin = (dir: string, n: number) => readFileSync(join(dir, `stdin-${n}`), "utf8");
+const argv = (dir: string, n: number) => readFileSync(join(dir, `argv-${n}`), "utf8").split("\n");
+const flag = (dir: string, n: number, name: string) => {
+  const a = argv(dir, n);
+  return a[a.indexOf(name) + 1];
+};
+
+async function ask(env: Record<string, string | undefined>, conversation: string, text: string) {
+  const io = captureIo(env);
+  const rc = await main(["concierge", "ask", "--conversation", conversation, text], io);
+  return { rc, out: io.lines.join("\n"), err: io.errors.join("\n") };
+}
+function setAccessToken(env: Record<string, string | undefined>) {
+  const s = secretStore(env);
+  s.set("access-client-id", "test-client-id.access");
+  s.set("access-client-secret", "test-client-secret");
+}
+
+test("AC-5.1 'What needs to be done today?' runs quick today and the reply lists the hub's open tasks", async () => {
+  const { hub, env, claudeDir } = await setup();
+  reply(claudeDir, 1, "Here is your day.", [{ name: "query_tasks", args: { which: "today" } }]);
+  const r = await ask(env, "c1", "What needs to be done today?");
+  assert.equal(r.rc, 0, r.err);
+  assert.deepEqual(hub.requests.map((q) => `${q.method} ${q.path}`), ["GET /d/v1/quick/today"]);
+  // The titles come from the fake hub, not from the stub's text.
+  assert.match(r.out, /Read chapter 4/);
+  assert.match(r.out, /Lab report draft/);
+  assert.match(r.out, /Here is your day\./);
+  assert.match(stdin(claudeDir, 1), /What needs to be done today\?/);
+});
+
+test("AC-5.2 'mark the first one done' marks the first task listed in the previous turn", async () => {
+  const { hub, env, claudeDir } = await setup();
+  reply(claudeDir, 1, "Today:", [{ name: "query_tasks", args: { which: "today" } }]);
+  assert.equal((await ask(env, "c1", "What needs to be done today?")).rc, 0);
+  reply(claudeDir, 2, "Marked it done.", [{ name: "mark_progress", args: { task: "#1", answer: "done" } }]);
+  const r = await ask(env, "c1", "mark the first one done");
+  assert.equal(r.rc, 0, r.err);
+  // The stub names only "#1": the id t-a is known from turn 1's hub answer alone.
+  const progress = hub.requests.filter((q) => q.path.endsWith("/progress"));
+  assert.deepEqual(progress, [{ method: "POST", path: "/d/v1/tasks/t-a/progress", body: { answer: "done" } }]);
+  assert.match(stdin(claudeDir, 2), /Read chapter 4/);
+  assert.match(r.out, /Marked it done\./);
+});
+
+test("AC-5.2 a task reference that the last listing does not hold is refused, with no hub call", async () => {
+  const { hub, env, claudeDir } = await setup();
+  reply(claudeDir, 1, "Done.", [{ name: "mark_progress", args: { task: "#1", answer: "done" } }]);
+  const r = await ask(env, "c1", "mark the first one done");
+  assert.equal(r.rc, 0, r.err);
+  assert.equal(hub.requests.length, 0);
+  assert.match(r.out, /not|no list/i);
+});
+
+test("AC-5.3 each action goes to its hub route", async () => {
+  const { t, hub, env, claudeDir } = await setup();
+  setAccessToken(t.env);
+  const cases: { action: unknown; method: string; path: RegExp; person?: boolean }[] = [
+    { action: { name: "query_tasks", args: { which: "next" } }, method: "GET", path: /^\/d\/v1\/quick\/next$/ },
+    { action: { name: "query_tasks", args: { which: "open" } }, method: "GET", path: /^\/d\/v1\/tasks\?status=open$/ },
+    { action: { name: "query_calendar", args: { from: "2026-11-25", to: "2026-11-27" } }, method: "GET", path: /^\/d\/v1\/schedule\?from=2026-11-25&to=2026-11-27$/ },
+    { action: { name: "capture_task", args: { title: "Buy stamps", due_at: "2026-11-27" } }, method: "POST", path: /^\/d\/v1\/tasks\/upsert$/ },
+    { action: { name: "propose_calendar_change", args: { kind: "move", title: "Move the study block to 4pm" } }, method: "POST", path: /^\/d\/v1\/proposals$/ },
+    { action: { name: "answer_question", args: { question_id: "q-1", answer: "Use the standard library." } }, method: "POST", path: /^\/v1\/questions\/q-1\/answer$/, person: true },
+  ];
+  let n = 0;
+  for (const c of cases) {
+    n++;
+    reply(claudeDir, n, "OK.", [c.action]);
+    const before = hub.requests.length;
+    const r = await ask(env, `c${n}`, "do it");
+    assert.equal(r.rc, 0, r.err);
+    const got = hub.requests.slice(before);
+    assert.equal(got.length, 1, `${JSON.stringify(c.action)}: ${JSON.stringify(got)}`);
+    assert.equal(got[0].method, c.method);
+    assert.match(got[0].path, c.path);
+    assert.equal(!!(got[0] as { person?: boolean }).person, !!c.person);
+  }
+  const upsert = hub.calls.find((x) => x.title === "Buy stamps")!;
+  assert.equal(upsert.source, "manual");
+  assert.equal(upsert.status, "open");
+  const answer = hub.requests.find((q) => q.path === "/v1/questions/q-1/answer")!;
+  assert.deepEqual(answer.body, { answer: "Use the standard library." });
+  // The concierge model itself gets no tools.
+  assert.equal(flag(claudeDir, 1, "--tools"), "");
+});
+
+test("AC-5.3 an unknown action or bad arguments are refused and nothing reaches the hub", async () => {
+  const { hub, env, claudeDir } = await setup();
+  reply(claudeDir, 1, "Sure.", [{ name: "delete_everything", args: {} }]);
+  let r = await ask(env, "c1", "wipe it");
+  assert.equal(r.rc, 0, r.err);
+  assert.match(r.out, /delete_everything/);
+  assert.match(r.out, /can't|cannot|not allowed|refused/i);
+  reply(claudeDir, 2, "Sure.", [{ name: "query_tasks", args: { which: "../../admin" } }]);
+  r = await ask(env, "c1", "list");
+  assert.equal(r.rc, 0, r.err);
+  assert.match(r.out, /can't|cannot|not allowed|refused/i);
+  assert.equal(hub.requests.length, 0);
+});
+
+test("AC-5.3 a person-only action without the Access service token says it is not set up and sends nothing", async () => {
+  const { hub, env, claudeDir } = await setup();
+  reply(claudeDir, 1, "OK.", [{ name: "answer_question", args: { question_id: "q-1", answer: "yes" } }]);
+  const r = await ask(env, "c1", "answer it");
+  assert.equal(r.rc, 0, r.err);
+  assert.match(r.out, /not set up/i);
+  assert.equal(hub.requests.length, 0);
+  assert.equal(hub.refused, 0);
+});
+
+test("AC-5.4 create_job is held and runs only on an exact yes/confirm in the same conversation", async () => {
+  const { t, hub, env, claudeDir } = await setup();
+  setAccessToken(t.env);
+  const job = { name: "create_job", args: { repo: "ops-hub", path: ".", title: "Fix the flaky test", prompt: "Make test X stable." } };
+  const jobs = () => hub.requests.filter((q) => q.path === "/v1/jobs");
+
+  reply(claudeDir, 1, "I can start that job.", [job]);
+  let r = await ask(env, "c1", "start a job to fix the flaky test");
+  assert.equal(r.rc, 0, r.err);
+  assert.equal(jobs().length, 0, "job ran on the model's word");
+  assert.match(r.out, /Fix the flaky test/);
+  assert.match(r.out, /yes|confirm/i);
+
+  // A yes in another conversation does nothing to c1's held job.
+  reply(claudeDir, 2, "Yes to what?");
+  r = await ask(env, "c2", "yes");
+  assert.equal(jobs().length, 0);
+
+  // "yes please" is not exactly yes: the hold is dropped and the model answers it.
+  reply(claudeDir, 3, "Okay.");
+  r = await ask(env, "c1", "yes please");
+  assert.equal(jobs().length, 0);
+  reply(claudeDir, 4, "Yes to what?");
+  r = await ask(env, "c1", "yes");
+  assert.equal(jobs().length, 0, "the hold survived another message");
+
+  // Held again, then confirmed: runs once, without asking the model.
+  reply(claudeDir, 5, "I can start that job.", [job]);
+  await ask(env, "c1", "start a job to fix the flaky test");
+  const modelCalls = calls(claudeDir);
+  r = await ask(env, "c1", " Confirm ");
+  assert.equal(r.rc, 0, r.err);
+  assert.equal(calls(claudeDir), modelCalls, "the confirm turn called the model");
+  assert.equal(jobs().length, 1);
+  const body = jobs()[0].body as Record<string, unknown>;
+  assert.equal(body.title, "Fix the flaky test");
+  assert.equal(body.repo, "ops-hub");
+  assert.equal(body.lane, "personal");
+  assert.equal(typeof body.idempotency_key, "string");
+  assert.ok((body.idempotency_key as string).length > 0);
+  assert.equal((jobs()[0] as { person?: boolean }).person, true);
+  assert.match(r.out, /j-1|started|created/i);
+  // Confirming again does not run it twice.
+  reply(claudeDir, 6, "Yes to what?");
+  await ask(env, "c1", "yes");
+  assert.equal(jobs().length, 1);
+});
+
+test("AC-5.6 run_email_now starts the email feed through systemd and says so", async () => {
+  const { t, hub, env, claudeDir } = await setup();
+  const bin = join(t.root, "sysbin");
+  mkdirSync(bin);
+  const log = join(t.root, "systemctl.log");
+  writeFileSync(join(bin, "systemctl"), `#!/usr/bin/env bash\necho "$*" >> ${log}\n`);
+  chmodSync(join(bin, "systemctl"), 0o755);
+  reply(claudeDir, 1, "Checking your email now.", [{ name: "run_email_now", args: {} }]);
+  const r = await ask({ ...env, PATH: `${bin}:${env.PATH}` }, "c1", "check my email now");
+  assert.equal(r.rc, 0, r.err);
+  const line = readFileSync(log, "utf8").trim();
+  assert.match(line, /^--user start\b/);
+  assert.match(line, /\bops-pc-email\.service$/);
+  assert.match(r.out, /email/i);
+  assert.equal(hub.requests.length, 0);
+});
+
+test("AC-5.7 the concierge model is sonnet by default and never haiku", async () => {
+  const { env, claudeDir } = await setup();
+  reply(claudeDir, 1, "Hi.");
+  await ask(env, "c1", "hi");
+  assert.equal(flag(claudeDir, 1, "--model"), "sonnet");
+  reply(claudeDir, 2, "Hi.");
+  await ask({ ...env, OPS_PC_MODEL: "haiku" }, "c1", "hi");
+  assert.equal(flag(claudeDir, 2, "--model"), "sonnet");
+  reply(claudeDir, 3, "Hi.");
+  await ask({ ...env, OPS_PC_CONCIERGE_MODEL: "claude-haiku-4-5" }, "c1", "hi");
+  assert.equal(flag(claudeDir, 3, "--model"), "sonnet");
+  reply(claudeDir, 4, "Hi.");
+  await ask({ ...env, OPS_PC_CONCIERGE_MODEL: "opus" }, "c1", "hi");
+  assert.equal(flag(claudeDir, 4, "--model"), "opus");
+  const childEnv = readFileSync(join(claudeDir, "env"), "utf8");
+  assert.doesNotMatch(childEnv, /ANTHROPIC_API_KEY/);
+});
+
+test("AC-5.5 turn 1 is given to the model on turn 2; another conversation sees none of it", async () => {
+  const { env, claudeDir } = await setup();
+  reply(claudeDir, 1, "Noted the zebra plan.");
+  assert.equal((await ask(env, "conv-a", "remember the zebra plan")).rc, 0);
+  reply(claudeDir, 2, "Yes.");
+  assert.equal((await ask(env, "conv-a", "what did I say?")).rc, 0);
+  const second = stdin(claudeDir, 2);
+  assert.match(second, /remember the zebra plan/);
+  assert.match(second, /Noted the zebra plan\./);
+  reply(claudeDir, 3, "No idea.");
+  assert.equal((await ask(env, "conv-b", "what did I say?")).rc, 0);
+  assert.doesNotMatch(stdin(claudeDir, 3), /zebra/);
+});
+
+test("AC-5.5 a conversation id outside [A-Za-z0-9_-]{1,64} is refused before any model call", async () => {
+  const { env, claudeDir } = await setup();
+  for (const bad of ["../x", "", "a".repeat(65), "a b"]) {
+    const r = await ask(env, bad, "hi");
+    assert.notEqual(r.rc, 0, bad);
+    assert.match(r.err, /conversation/i);
+  }
+  assert.equal(calls(claudeDir), 0);
+});
