@@ -57,7 +57,9 @@ const GRAPHQL_CALLS = `
   gql({ operationName: "BadUrlQueryJson", query: "query BadUrlQueryJson { a }" }, "/api/graphql?query=" + encodeURIComponent("mutation { x }"));
   gql({ operationName: "BadPlain", query: "query BadPlain { a }" }, "/api/graphql", { "content-type": "text/plain" });
   gql({ operationName: "BadExtraKey", query: "query BadExtraKey { a }", _json: [{ query: "mutation { x }" }] });
-  fetch("/api/graphql?query=" + encodeURIComponent("query { a }") + "&query=" + encodeURIComponent("mutation BadRepeat { x }")).catch(() => {});`;
+  fetch("/api/graphql?query=" + encodeURIComponent("query { a }") + "&query=" + encodeURIComponent("mutation BadRepeat { x }")).catch(() => {});
+  fetch("/api/graphql/?operationName=BadSlash&query=" + encodeURIComponent("mutation BadSlash { x }")).catch(() => {});
+  fetch("/api/graphql.json?operationName=BadDotJson&query=" + encodeURIComponent("mutation BadDotJson { x }")).catch(() => {});`;
 
 const page = (script: string) =>
   `<!doctype html><html><head><title>Fake Canvas</title></head><body><div id=app>loading</div><script>${script}</script></body></html>`;

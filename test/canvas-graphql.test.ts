@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkGraphqlRequest } from "../src/canvas/graphql.ts";
+import { checkGraphqlRequest, isGraphqlLike } from "../src/canvas/graphql.ts";
 
 const O = "https://school.instructure.test";
 const G = O + "/api/graphql";
@@ -146,4 +146,24 @@ test("AC-5.8 the logged names come from the parsed document, never free text fro
   const long = "N" + "x".repeat(200);
   const d = allowed(post({ query: `query ${long} { a }` }));
   assert.ok(d && d[0].length <= 64, String(d?.[0].length));
+});
+
+test("AC-5.8 every path variant Rails could route to GraphQL is gated, other paths are not", () => {
+  for (const p of ["/api/graphql", "/api/graphql/", "/api/graphql.json", "/api/%67raphql", "/API/GraphQL", "/api//graphql"]) {
+    assert.equal(isGraphqlLike(O, O + p + "?query=x"), true, p);
+  }
+  for (const u of [O + "/api/v1/courses", O + "/courses/1/assignments", "https://evil.test/api/graphql"]) assert.equal(isGraphqlLike(O, u), false, u);
+});
+
+test("AC-5.8 a GET to a GraphQL path variant is aborted", () => {
+  for (const p of ["/api/graphql/", "/api/graphql.json", "/api/%67raphql"]) {
+    assert.equal(checkGraphqlRequest(O, "GET", O + p + "?query=" + q("query { a }"), null, undefined).allow, false, p);
+  }
+});
+
+test("AC-5.8 'mutation' behind an escaped quote in a string stays a string; a BOM or unicode at top level is no bypass", () => {
+  assert.deepEqual(allowed(post({ query: 'query Q { a(s: "x \\" mutation M { b }") }' })), ["Q"]);
+  assert.equal(post({ query: '{ a(s: "x \\") } mutation M { b }' }).allow, false);
+  assert.deepEqual(allowed(post({ query: "\uFEFFquery Q { a }" })), ["Q"]);
+  assert.equal(post({ query: "query Q { a } \u00e9 mutation M { b }" }).allow, false);
 });
