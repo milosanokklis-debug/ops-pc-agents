@@ -12,6 +12,8 @@ export interface CollectedJson {
   path: string;
   status: number;
   body: unknown;
+  /** For /api/graphql: the operation names of the request (names only, never query text). */
+  operations?: string[];
 }
 
 export interface AbortedRequest {
@@ -28,6 +30,8 @@ export interface ReadOnlyPage {
   /** JSON the pages loaded from the Canvas origin, in order. */
   json(): CollectedJson[];
   aborted(): AbortedRequest[];
+  /** Operation names of the read-only GraphQL queries let through, in order. */
+  graphqlOps(): string[];
 }
 
 export interface ReaderOptions {
@@ -142,6 +146,7 @@ export async function openReader(o: ReaderOptions): Promise<Reader> {
     hasSignInForm: async () => (await pw.locator(SIGN_IN_FORM).count()) > 0,
     json: () => [...collected],
     aborted: () => [...aborted],
+    graphqlOps: () => [],
   };
   return {
     page,
