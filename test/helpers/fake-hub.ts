@@ -1,4 +1,5 @@
 // A fake ops-hub: verifies device signatures like the real hub and records upserts by source and source_id.
+// v2: every verified request is logged in `requests`; `route` answers any other path (proposals, progress, quick...).
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { canonicalString, verifySignature, type TaskInput } from "@ops-hub/client";
@@ -13,6 +14,10 @@ export interface FakeHub {
   refused: number;
   /** Return a status to force for a request (e.g. 500, 422), or null to answer normally. */
   respond: (body: TaskInput) => number | null;
+  /** Every request that passed the signature check: method, full path with query, parsed body or null. */
+  requests: { method: string; path: string; body: unknown }[];
+  /** Answers a non-upsert request: return [status, body], or null for 404. */
+  route: (method: string, path: string, body: unknown) => [number, unknown] | null;
   close(): Promise<void>;
 }
 
@@ -23,6 +28,8 @@ export async function startFakeHub(device: { id: string; publicKey: string }): P
     tasks: new Map(),
     refused: 0,
     respond: () => null,
+    requests: [],
+    route: () => null,
     close: async () => {},
   };
   const server: Server = createServer(async (req, res) => {
@@ -43,7 +50,16 @@ export async function startFakeHub(device: { id: string; publicKey: string }): P
       hub.refused++;
       return send(401, { error: "unauthorized", detail: "bad proof" });
     }
-    if (req.method !== "POST" || req.url !== "/d/v1/tasks/upsert") return send(404, { error: "not_found", detail: req.url });
+    hub.requests.push({ method: req.method ?? "", path: req.url ?? "", body: body ? JSON.parse(body) : null });
+    if (req.method !== "POST" || req.url !== "/d/v1/tasks/upsert") {
+      const r = hub.route(req.method ?? "", req.url ?? "", body ? JSON.parse(body) : null);
+      if (!r) return send(404, { error: "not_found", detail: req.url });
+      if (r[0] === 204) {
+        res.writeHead(204);
+        return res.end();
+      }
+      return send(r[0], r[1]);
+    }
     const t = JSON.parse(body) as TaskInput;
     const forced = hub.respond(t);
     if (forced) return send(forced, { error: "forced", detail: String(forced) });
