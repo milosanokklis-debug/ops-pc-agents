@@ -10,6 +10,7 @@ import { checkCounts, mapCourse, parseCourses, ParseError } from "./parse.ts";
 import { SignInError } from "./signin.ts";
 import { canvasSettings } from "./settings.ts";
 import { checkSignedIn } from "./cli.ts";
+import { reportFailure, reportRecovered } from "./health.ts";
 
 const AGENT = "canvas";
 
@@ -117,9 +118,16 @@ export async function canvasRun(args: string[], io: Io): Promise<number> {
     try {
       read = await readCanvas(io.env);
     } catch (e) {
-      if (!(e instanceof SignInError || e instanceof ParseError)) throw e;
-      io.err(e.message);
-      store?.recordRun({ agent: AGENT, scope: AGENT, started_at: started, finished_at: new Date().toISOString(), seen: 0, delivered: 0, error: e.message });
+      const known = e instanceof SignInError || e instanceof ParseError;
+      // Other errors (browser crash, timeout) may carry page text: only their kind is reported.
+      const error = known ? (e as Error).message : `Canvas read failed (${(e as Error)?.name ?? "error"})`;
+      io.err(error);
+      if (store) {
+        reportFailure(store, error);
+        const d = await deliver(store, AGENT, io.env).catch(() => null);
+        store.recordRun({ agent: AGENT, scope: AGENT, started_at: started, finished_at: new Date().toISOString(), seen: 0, delivered: d?.delivered ?? 0, error });
+      }
+      if (!known) throw e;
       return 1;
     }
     const counts = `courses ${read.courses}, assignments ${read.assignments}, tasks ${read.tasks.length}, unparsed ${read.unparsed}`;
@@ -131,6 +139,7 @@ export async function canvasRun(args: string[], io: Io): Promise<number> {
     }
     await estimate(read.tasks, store!, io.env);
     for (const t of read.tasks) store!.queue(AGENT, t);
+    reportRecovered(store!);
     const d = await deliver(store!, AGENT, io.env);
     store!.recordRun({ agent: AGENT, scope: AGENT, started_at: started, finished_at: new Date().toISOString(), seen: read.tasks.length, delivered: d.delivered, error: d.error });
     io.out(`${counts}; delivered ${d.delivered}, pending ${d.pending}`);
