@@ -268,20 +268,43 @@ test("AC-8.3 other token endpoint errors name only the error code", async () => 
   }
 });
 
-test("AC-8.4 a callback with the wrong state stores nothing and never calls the token endpoint", async () => {
-  const { g, env } = await setup({ state: "not-the-state-we-sent-0123456789abcdef" });
+test("AC-8.4 a callback with a wrong or missing state is refused, stores nothing, and the real callback still works", async () => {
+  const { g, env, port } = await setup({ state: "not-the-state-we-sent-0123456789abcdef" });
   try {
     await withClient(env);
     const io = captureIo(env);
     const done = main(["email", "login", "school"], io);
-    const cb = await signInAsUser(io, g);
-    assert.equal(cb.status, 400);
-    assert.notEqual(await done, 0);
-    assert.match(io.errors.join("\n"), /state/);
+    const bad = await signInAsUser(io, g);
+    assert.equal(bad.status, 400);
+    const missing = await fetch(`http://127.0.0.1:${port}/oauth2callback?code=x`);
+    assert.equal(missing.status, 400);
+    const wrongWithError = await fetch(`http://127.0.0.1:${port}/oauth2callback?error=access_denied&state=nope`);
+    assert.equal(wrongWithError.status, 400);
     assert.equal(g.tokenRequests.length, 0);
     assert.equal(secretStore(env).get("gmail:school"), null);
     assert.deepEqual(listMailboxes(env), []);
     assert.ok(!existsSync(mailboxesFile(env)));
+    // A stray callback does not end the sign-in: the browser's real one (right state) still completes it.
+    g.opts.state = undefined;
+    const good = await signInAsUser(io, g);
+    assert.equal(good.status, 200);
+    assert.equal(await done, 0, io.errors.join("\n"));
+    assert.equal(g.tokenRequests.length, 1);
+    await assert.rejects(fetch(`http://127.0.0.1:${port}/oauth2callback`), "listener still open after sign-in");
+  } finally {
+    await g.close();
+  }
+});
+
+test("AC-8.4 a refused sign-in closes the listener", async () => {
+  const { g, env, port } = await setup({ error: "access_denied" });
+  try {
+    await withClient(env);
+    const io = captureIo(env);
+    const done = main(["email", "login", "school"], io);
+    await signInAsUser(io, g);
+    assert.notEqual(await done, 0);
+    await assert.rejects(fetch(`http://127.0.0.1:${port}/oauth2callback`));
   } finally {
     await g.close();
   }
@@ -294,6 +317,11 @@ test("AC-8.5 the redirect comes from config, default http://localhost:8740/oauth
   assert.equal(googleSettings({ ...t.env, OPS_PC_OAUTH_REDIRECT: "http://127.0.0.1:9999/cb" }).redirectUri, "http://127.0.0.1:9999/cb");
   for (const bad of ["https://localhost:8740/oauth2callback", "http://example.test:8740/cb", "http://localhost/cb", "not a url"]) {
     assert.throws(() => googleSettings({ ...t.env, OPS_PC_OAUTH_REDIRECT: bad }), /OPS_PC_OAUTH_REDIRECT/, bad);
+  }
+  // The code and client secret go to these endpoints: https only, plain http only on loopback (the fakes).
+  for (const k of ["OPS_PC_GOOGLE_AUTH_URL", "OPS_PC_GOOGLE_TOKEN_URL"]) {
+    assert.throws(() => googleSettings({ ...t.env, [k]: "http://example.test/x" }), new RegExp(k));
+    assert.doesNotThrow(() => googleSettings({ ...t.env, [k]: "http://127.0.0.1:9/x" }));
   }
 });
 
