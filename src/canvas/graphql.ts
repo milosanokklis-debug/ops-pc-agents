@@ -168,6 +168,21 @@ function tokenize(text: string): Tok[] | null {
 }
 
 /** True when a same-origin request's path looks like any GraphQL route, so it must pass checkGraphqlRequest. */
-export function isGraphqlLike(_canvasOrigin: string, _url: string): boolean {
-  return false;
+export function isGraphqlLike(canvasOrigin: string, url: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  if (u.origin !== canvasOrigin) return false;
+  let path = u.pathname;
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    return true; // a path it cannot decode is gated, and the gate then denies it
+  }
+  // Rails also routes /api/graphql/, /api/graphql.json and encoded forms: gate any API path that mentions graphql.
+  path = path.toLowerCase().replace(/\/{2,}/g, "/");
+  return path.startsWith("/api/") && path.includes("graphql");
 }

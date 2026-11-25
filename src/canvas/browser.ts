@@ -4,7 +4,7 @@
 // Canvas data comes from the JSON the pages load themselves; the reader never issues its own requests.
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { isSignInPage } from "./signin.ts";
-import { checkGraphqlRequest } from "./graphql.ts";
+import { checkGraphqlRequest, isGraphqlLike } from "./graphql.ts";
 import { dirname } from "node:path";
 import { chromium, type BrowserContext, type Response } from "playwright";
 
@@ -99,12 +99,12 @@ export async function openReader(o: ReaderOptions): Promise<Reader> {
   // Read only: anything but GET/HEAD is aborted before it leaves the browser. Sign-in state is
   // judged from where GETs land (redirects) and the page's form, so no write is ever needed.
   // The one exception is a GraphQL query (A 5): same origin, exact path /api/graphql, query definitions only.
-  // A GET to that path is checked the same way, so a mutation cannot ride in a query string either.
+  // A GET to any path that looks like GraphQL is checked the same way (only the exact path can pass),
+  // so a mutation cannot ride in a query string either.
   await ctx.route("**/*", (route) => {
     const req = route.request();
     const m = req.method();
-    const u = new URL(req.url());
-    const graphqlPath = u.origin === origin && u.pathname === "/api/graphql";
+    const graphqlPath = isGraphqlLike(origin, req.url());
     if ((m === "GET" || m === "HEAD") && !graphqlPath) return route.continue();
     if (m === "GET" || m === "POST") {
       const d = checkGraphqlRequest(origin, m, req.url(), req.postData(), req.headers()["content-type"]);
