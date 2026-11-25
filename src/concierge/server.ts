@@ -39,6 +39,7 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
 }
 
 export async function startServer(env: Env, f: typeof fetch = fetch, port = Number(env.OPS_PC_CONCIERGE_PORT ?? DEFAULT_PORT)): Promise<Running> {
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("OPS_PC_CONCIERGE_PORT must be a port number");
   const verify = accessVerifier(accessConfig(env), f);
   let queue: Promise<unknown> = Promise.resolve();
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {

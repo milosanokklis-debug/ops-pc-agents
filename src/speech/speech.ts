@@ -28,7 +28,12 @@ const settingsFile = (env: Env) => join(paths(env).configDir, "speech.json");
 
 export function engine(env: Env): Engine {
   const f = settingsFile(env);
-  const e = existsSync(f) ? (JSON.parse(readFileSync(f, "utf8")) as { engine?: string }).engine : undefined;
+  let e: string | undefined;
+  try {
+    e = existsSync(f) ? (JSON.parse(readFileSync(f, "utf8")) as { engine?: string }).engine : undefined;
+  } catch {
+    e = undefined; // a broken speech.json falls back to the default engine
+  }
   return (ENGINES as readonly string[]).includes(e ?? "") ? (e as Engine) : "kokoro";
 }
 

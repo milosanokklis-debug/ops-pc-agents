@@ -88,6 +88,10 @@ Each turn is one `claude -p` call (Sonnet by default, never Haiku, no tools). Th
 
 Task titles and other hub text are shown by the code, cleaned to one line, never taken from the model's text. Conversation history is kept locally (`concierge status` says so) until the hub serves its conversation routes.
 
+## Scholarship scout
+
+The scout's model has WebSearch and WebFetch and reads the criteria, so a hostile page could try to steer it into fetching a URL that carries them. Keep `criteria.md` free of personal data (no name, address, ID or grades beyond ranges). Its output is only links that become tasks: open them with the usual care.
+
 ## Speech
 
 Kokoro: `POST <OPS_PC_KOKORO_URL>/v1/audio/speech {model: kokoro, input, voice: af_heart}`, the OpenAI-compatible route of Kokoro-FastAPI. ElevenLabs: `POST /v1/text-to-speech/<voice>` with the `xi-api-key` header from the keychain. Errors show only the HTTP status, never the key or the reply body.

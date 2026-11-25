@@ -23,6 +23,14 @@ const MAX_TURNS = 40;
 export const MAX_TEXT = 8000;
 const MAX_ACTIONS = 5;
 const CONFIRM = new Set(["yes", "confirm"]);
+/** Our own stored JSON; a corrupt value reads as the fallback instead of failing every turn. */
+function stored<T>(raw: string | null, fallback: T): T {
+  try {
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
 /** A held job older than this is dropped instead of run. */
 const HOLD_MS = 30 * 60_000;
 
@@ -41,9 +49,9 @@ export interface History {
 export function localHistory(store: Store): History {
   const key = (id: string) => `conv:${id}`;
   return {
-    load: (id) => JSON.parse(store.getState(AGENT, key(id)) ?? "[]") as Turn[],
+    load: (id) => stored<Turn[]>(store.getState(AGENT, key(id)), []),
     append(id, turns) {
-      const all = [...JSON.parse(store.getState(AGENT, key(id)) ?? "[]"), ...turns].slice(-MAX_TURNS);
+      const all = [...stored<Turn[]>(store.getState(AGENT, key(id)), []), ...turns].slice(-MAX_TURNS);
       store.setState(AGENT, key(id), JSON.stringify(all));
     },
   };
@@ -128,13 +136,10 @@ const day = (v: unknown, name: string): string => {
   if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(v))) throw new Refused(`${name} must be YYYY-MM-DD`);
   return v;
 };
-/** Hub text is untrusted: one line, no control characters, so it cannot forge reply lines or terminal escapes. */
-const clean = (v: unknown, n = 200) => String(v ?? "").replace(/[\u0000-\u001f\u007f-\u009f\s]+/g, " ").trim().slice(0, n);
+/** Hub text is untrusted: one line, no control or invisible format characters (zero-width, bidi, tags), so it cannot
+ * forge reply lines, hide text or send terminal escapes. */
+const clean = (v: unknown, n = 200) => String(v ?? "").replace(/\p{Cf}+/gu, "").replace(/[\u0000-\u001f\u007f-\u009f\s]+/g, " ").trim().slice(0, n);
 const when = (iso: string | null | undefined) => (iso ? iso.replace("T", " ").replace(/:\d{2}(\.\d+)?Z$/, " UTC") : "");
-
-export interface Turnout {
-  reply: string;
-}
 
 interface Ctx {
   env: Env;
@@ -220,7 +225,7 @@ async function run(ctx: Ctx, a: Action): Promise<string[]> {
     }
     case "mark_progress": {
       const ref = /^#(\d{1,3})$/.exec(typeof g.task === "string" ? g.task.trim() : "");
-      const list = JSON.parse(ctx.store.getState(AGENT, `list:${ctx.id}`) ?? "[]") as { id: string; title: string }[];
+      const list = stored<{ id: string; title: string }[]>(ctx.store.getState(AGENT, `list:${ctx.id}`), []);
       const item = ref ? list[Number(ref[1]) - 1] : undefined;
       if (!item) throw new Refused(`task ${String(g.task).slice(0, 20)} is not in the latest list (use "#n" from it)`);
       const answer = oneOf(g.answer, "answer", ["done", "partly", "not_started"] as const);
@@ -249,15 +254,16 @@ async function run(ctx: Ctx, a: Action): Promise<string[]> {
         lane: g.lane === undefined ? "personal" : oneOf(g.lane, "lane", ["personal", "work"] as const),
         repo: str(g.repo, "repo", 100),
         path,
-        title: str(g.title, "title", 200),
-        prompt: str(g.prompt, "prompt", 8000),
+        title: clean(str(g.title, "title", 200)),
+        // Format and control characters (but newlines) are dropped, so the prompt shown for confirmation is exactly the one that runs.
+        prompt: str(g.prompt, "prompt", 8000).replace(/\p{Cf}+/gu, "").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, " "),
         idempotency_key: `concierge-${randomUUID()}`,
       };
       if (!/^[A-Za-z0-9._-]+$/.test(job.repo)) throw new Refused("repo must be a repo name");
       if (ctx.print) return [`Job ${clean(job.title)}: ${PRINT}, not held.`];
       ctx.store.setState(AGENT, `hold:${ctx.id}`, JSON.stringify({ job, at: Date.now() }));
       // The owner sees the whole prompt before saying yes: the model wrote it and may have read injected hub text.
-      return [`Job ready: ${clean(job.title)} (${job.repo}, ${clean(job.path)}). Prompt:`, ...job.prompt.split("\n").map((l) => `> ${clean(l, 8000)}`), `Reply "yes" or "confirm" within 30 minutes to start it.`];
+      return [`Job ready: ${clean(job.title)} (${job.repo}, ${clean(job.path)}). Prompt:`, ...job.prompt.split("\n").map((l) => `> ${l}`), `Reply "yes" or "confirm" within 30 minutes to start it.`];
     }
     case "propose_calendar_change": {
       const kind = oneOf(g.kind, "kind", ["add", "move", "delete", "other"] as const);
@@ -277,7 +283,7 @@ async function run(ctx: Ctx, a: Action): Promise<string[]> {
 }
 
 /** Answers one owner message. Throws on a bad conversation id or a model failure. */
-export async function answer(env: Env, conversationId: string, text: string, f: typeof fetch = fetch, opts: { print?: boolean } = {}): Promise<Turnout> {
+export async function answer(env: Env, conversationId: string, text: string, f: typeof fetch = fetch, opts: { print?: boolean } = {}): Promise<{ reply: string }> {
   if (!CONVERSATION_ID.test(conversationId)) throw new Error("conversation id must be 1 to 64 letters, digits, - or _");
   const store = openStore(paths(env).dbFile);
   try {
@@ -288,7 +294,7 @@ export async function answer(env: Env, conversationId: string, text: string, f: 
     // Print-only ignores and keeps any held job.
     const raw = print ? null : store.getState(AGENT, `hold:${conversationId}`);
     if (raw) store.setState(AGENT, `hold:${conversationId}`, null);
-    const held = raw ? (JSON.parse(raw) as { job: JobInput; at: number }) : null;
+    const held = stored<{ job: JobInput; at: number } | null>(raw, null);
 
     let reply: string;
     if (held && CONFIRM.has(text.trim().toLowerCase())) {
