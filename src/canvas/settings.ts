@@ -1,0 +1,13 @@
+// Canvas settings: the school's Canvas address, the dedicated Chrome profile, which browser.
+import { join } from "node:path";
+import { paths, type Env } from "../common/paths.ts";
+
+export const DEFAULT_CANVAS_URL = "https://champlain.instructure.com";
+
+export function canvasSettings(env: Env) {
+  return {
+    canvasUrl: (env.OPS_PC_CANVAS_URL || DEFAULT_CANVAS_URL).replace(/\/+$/, ""),
+    profileDir: env.OPS_PC_CANVAS_PROFILE || join(paths(env).stateDir, "chrome-canvas"),
+    channel: env.OPS_PC_BROWSER_CHANNEL || "chrome",
+  };
+}

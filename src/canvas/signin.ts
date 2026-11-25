@@ -2,5 +2,13 @@
 export class SignInError extends Error {}
 
 export function isSignInPage(pageUrl: string, canvasUrl: string, hasSignInForm: boolean): boolean {
-  throw new Error("not implemented");
+  if (hasSignInForm) return true;
+  let u: URL;
+  try {
+    u = new URL(pageUrl);
+  } catch {
+    return true;
+  }
+  if (u.origin !== new URL(canvasUrl).origin) return true;
+  return u.pathname === "/login" || u.pathname.startsWith("/login/");
 }
