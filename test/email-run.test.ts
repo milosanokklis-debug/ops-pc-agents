@@ -1,0 +1,239 @@
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import { main } from "../src/cli.ts";
+import { loadPrivateKey, publicKeyOf, setDevice } from "../src/common/device.ts";
+import { openStore } from "../src/common/store.ts";
+import { secretStore } from "../src/common/secrets.ts";
+import { saveMailbox } from "../src/email/mailboxes.ts";
+import { startFakeHub, type FakeHub } from "./helpers/fake-hub.ts";
+import { startFakeGoogle, CLIENT_ID, CLIENT_SECRET, type FakeGoogle, type FakeThread } from "./helpers/fake-google.ts";
+import { testEnv, captureIo, type TestEnv } from "./helpers/env.ts";
+
+// Made-up mail; sentinels so a leak is easy to spot.
+const DAY = 86_400_000;
+const SUBJ = "SUBJ-SENTINEL question about homework";
+const SENDER = "Teacher One <sender-sentinel@example.test>";
+const SNIPPET = "SNIPPET-SENTINEL can you send it by Friday";
+const LEAKS = ["SUBJ-SENTINEL", "sender-sentinel", "SNIPPET-SENTINEL"];
+
+function threads(now = Date.now()): Record<string, FakeThread[]> {
+  return {
+    school: [
+      { id: "t-s1", messages: [{ id: "m1", at: now - DAY, from: SENDER, subject: SUBJ, snippet: SNIPPET }] },
+      { id: "t-s2", messages: [{ id: "m2", at: now - 2 * DAY, from: "News <news@example.test>", subject: "Weekly newsletter" }] },
+      { id: "t-s3", messages: [{ id: "m3", at: now - 3 * DAY, from: "Club <club@example.test>", subject: "Meeting invite" }] },
+      { id: "t-old", messages: [{ id: "m4", at: now - 10 * DAY, from: "Old <old@example.test>", subject: "Old thread" }] },
+    ],
+    personal: [{ id: "t-p1", messages: [{ id: "m5", at: now - DAY, from: "Office <office@example.test>", subject: "Form due" }] }],
+  };
+}
+
+const REPLY = {
+  threads: [
+    { id: "t-s1", class: "reply_owed", important: true, due_at: null },
+    { id: "t-s2", class: "ignore", important: false, due_at: null },
+    { id: "t-s3", class: "invite", important: true, due_at: "2026-12-02T15:00:00Z" },
+    { id: "t-p1", class: "deadline", important: false, due_at: "2026-12-05T05:00:00Z" },
+  ],
+};
+
+const closers: (() => Promise<void>)[] = [];
+after(() => Promise.allSettled(closers.map((c) => c())));
+
+interface Ctx {
+  t: TestEnv;
+  g: FakeGoogle;
+  hub: FakeHub;
+  claudeDir: string;
+  env: Record<string, string | undefined>;
+}
+
+async function setup(reply: unknown = REPLY): Promise<Ctx> {
+  const t = testEnv();
+  await main(["device", "init"], captureIo(t.env));
+  const hub = await startFakeHub({ id: "dev-1", publicKey: await publicKeyOf(loadPrivateKey(t.env)!) });
+  setDevice(t.env, "dev-1", hub.url);
+  const g = await startFakeGoogle();
+  closers.push(hub.close, g.close);
+  g.gmail = threads();
+  g.accounts.set("1//RT-school", "school");
+  g.accounts.set("1//RT-personal", "personal");
+  const claudeDir = join(t.root, "claude");
+  mkdirSync(claudeDir);
+  const env = { ...t.env, ...g.env, OPS_PC_GMAIL_URL: g.gmailUrl, FAKE_CLAUDE_DIR: claudeDir };
+  const s = secretStore(env);
+  s.set("google-client", JSON.stringify({ client_id: CLIENT_ID, client_secret: CLIENT_SECRET }));
+  s.set("gmail:school", "1//RT-school");
+  s.set("gmail:personal", "1//RT-personal");
+  saveMailbox(env, { label: "school", address: "school@example.test" });
+  saveMailbox(env, { label: "personal", address: "personal@example.test" });
+  const c = { t, g, hub, claudeDir, env };
+  setReply(c, reply);
+  return c;
+}
+
+const setReply = (c: Ctx, reply: unknown) => writeFileSync(join(c.claudeDir, "reply.json"), JSON.stringify(reply));
+const modelCalls = (c: Ctx) => (existsSync(join(c.claudeDir, "count")) ? Number(readFileSync(join(c.claudeDir, "count"), "utf8")) : 0);
+
+const run = async (env: Record<string, string | undefined>, ...args: string[]) => {
+  const io = captureIo(env);
+  const rc = await main(["email", ...args], io);
+  return { rc, out: io.lines.join("\n"), err: io.errors.join("\n") };
+};
+
+function db<T>(c: Ctx, f: (s: ReturnType<typeof openStore>) => T): T {
+  const s = openStore(join(c.t.env.OPS_PC_HOME!, "state", "state.db"));
+  try {
+    return f(s);
+  } finally {
+    s.close();
+  }
+}
+
+const listQueries = (c: Ctx, mailbox: string) =>
+  c.g.gmailRequests.filter((r) => r.mailbox === mailbox && r.path === "/gmail/v1/users/me/threads").map((r) => r.q);
+const afterOf = (q: string | null) => Number(/^after:(\d+)$/.exec(q ?? "")?.[1]);
+
+test("AC-9.1 no cursor: Gmail is asked for after:<now-7d>; then after:<cursor>; OPS_PC_EMAIL_LOOKBACK_DAYS overrides", async () => {
+  const c = await setup();
+  const t0 = Math.floor(Date.now() / 1000);
+  const r = await run(c.env, "run");
+  assert.equal(r.rc, 0, r.err);
+  const first = listQueries(c, "school")[0];
+  assert.ok(Math.abs(afterOf(first) - (t0 - 7 * 86400)) <= 60, `first query ${first}`);
+  const r2 = await run(c.env, "run");
+  assert.equal(r2.rc, 0, r2.err);
+  const second = listQueries(c, "school").at(-1);
+  const cur = afterOf(second ?? null);
+  assert.ok(cur >= t0 - 5 && cur <= Math.floor(Date.now() / 1000), `second query ${second}`);
+
+  const d = await setup();
+  assert.equal((await run({ ...d.env, OPS_PC_EMAIL_LOOKBACK_DAYS: "2" }, "run")).rc, 0);
+  assert.ok(Math.abs(afterOf(listQueries(d, "school")[0]) - (t0 - 2 * 86400)) <= 60);
+});
+
+test("AC-9.2 kept threads map to email Tasks; ignore makes none; invite sets meta.invite", async () => {
+  const c = await setup();
+  const r = await run(c.env, "run");
+  assert.equal(r.rc, 0, r.err);
+  assert.deepEqual([...c.hub.tasks.keys()].sort(), ["gmail|t-p1", "gmail|t-s1", "gmail|t-s3"]);
+  const t = c.hub.tasks.get("gmail|t-s1")!;
+  assert.equal(t.source, "gmail");
+  assert.equal(t.source_id, "t-s1");
+  assert.equal(t.kind, "email");
+  assert.equal(t.lane, "personal");
+  assert.equal(t.title, SUBJ);
+  assert.equal(t.status, "open");
+  assert.equal(t.due_at, null);
+  assert.equal(t.important, true);
+  assert.match(t.url ?? "", /^https:\/\/mail\.google\.com\/mail\/.*#all\/t-s1$/);
+  assert.match(t.url ?? "", /authuser=school%40example\.test/);
+  assert.deepEqual(t.meta, { sender: SENDER, mailbox: "school", class: "reply_owed" });
+  const inv = c.hub.tasks.get("gmail|t-s3")!;
+  assert.deepEqual(inv.meta, { sender: "Club <club@example.test>", mailbox: "school", class: "invite", invite: true });
+  assert.equal(inv.due_at, "2026-12-02T15:00:00.000Z");
+  const dl = c.hub.tasks.get("gmail|t-p1")!;
+  assert.equal(dl.important, false);
+  assert.equal(dl.due_at, "2026-12-05T05:00:00.000Z");
+  assert.equal(dl.meta.mailbox, "personal");
+  assert.equal(modelCalls(c), 2, "one model call per mailbox");
+});
+
+test("AC-9.3 a class outside the four fails that mailbox only: error in status, cursor kept, nothing queued from it", async () => {
+  const c = await setup({ threads: REPLY.threads.map((x) => (x.id === "t-s1" ? { ...x, class: "urgent" } : x)) });
+  const r = await run(c.env, "run");
+  assert.notEqual(r.rc, 0);
+  assert.deepEqual([...c.hub.tasks.keys()], ["gmail|t-p1"], "the other mailbox still ran");
+  const runs = db(c, (s) => s.lastRuns("email"));
+  const school = runs.find((x) => x.scope === "school")!;
+  assert.match(school.error ?? "", /classif/);
+  assert.equal(runs.find((x) => x.scope === "personal")!.error, null);
+  assert.equal(db(c, (s) => s.pending("email").length), 0);
+  assert.match((await run(c.env, "status")).out, /school.*classif/);
+  // Cursor did not move: the next run asks from the lookback again.
+  setReply(c, REPLY);
+  assert.equal((await run(c.env, "run")).rc, 0);
+  const qs = listQueries(c, "school");
+  assert.ok(Math.abs(afterOf(qs[1]) - afterOf(qs[0])) <= 60, `cursor moved: ${qs.join(" ")}`);
+  assert.ok(c.hub.tasks.has("gmail|t-s1"));
+});
+
+test("AC-9.3 a missing class for a thread or a failed model call fails the mailbox and queues nothing", async () => {
+  const c = await setup({ threads: REPLY.threads.filter((x) => x.id !== "t-s3") });
+  assert.notEqual((await run(c.env, "run")).rc, 0);
+  assert.ok(!c.hub.tasks.has("gmail|t-s1"), "partial school run delivered");
+  assert.ok(c.hub.tasks.has("gmail|t-p1"));
+
+  const d = await setup();
+  const r = await run({ ...d.env, FAKE_CLAUDE_MODE: "exit" }, "run");
+  assert.notEqual(r.rc, 0);
+  assert.equal(d.hub.calls.length, 0);
+  assert.equal(db(d, (s) => s.pending("email").length), 0);
+  const runs = db(d, (s) => s.lastRuns("email"));
+  assert.equal(runs.length, 2);
+  for (const x of runs) assert.match(x.error ?? "", /classif/);
+});
+
+test("AC-9.4 a thread already known is not upserted again and not sent to the model again", async () => {
+  const c = await setup();
+  assert.equal((await run(c.env, "run")).rc, 0);
+  const calls = c.hub.calls.length;
+  const models = modelCalls(c);
+  // A new message lands in a known thread, so Gmail lists it again.
+  c.g.gmail.school[0].messages.push({ id: "m9", at: Date.now() + 1000, from: SENDER, subject: "Re: " + SUBJ });
+  const r = await run(c.env, "run");
+  assert.equal(r.rc, 0, r.err);
+  assert.equal(c.hub.calls.filter((t) => t.source_id === "t-s1").length, 1);
+  assert.equal(c.hub.calls.length, calls);
+  assert.equal(modelCalls(c), models, "known thread sent to the model");
+});
+
+test("AC-9.5 run --print prints kept threads with class and importance and changes no state", async () => {
+  const c = await setup();
+  await c.hub.close();
+  const r = await run(c.env, "run", "--print");
+  assert.equal(r.rc, 0, r.err);
+  assert.match(r.out, new RegExp(`reply_owed.*important.*${SUBJ}`));
+  assert.match(r.out, /invite.*Meeting invite/);
+  assert.match(r.out, /deadline.*not important.*Form due/);
+  assert.ok(!r.out.includes("Weekly newsletter"), "ignored thread printed");
+  assert.equal(c.hub.calls.length, 0);
+  const pend = existsSync(join(c.t.env.OPS_PC_HOME!, "state", "state.db")) ? db(c, (s) => s.pending("email").length) : 0;
+  assert.equal(pend, 0);
+  // No cursor and no known threads: a second --print asks from the lookback and prints the same threads.
+  const r2 = await run(c.env, "run", "--print");
+  assert.equal(r2.out, r.out);
+  const qs = listQueries(c, "school");
+  assert.ok(Math.abs(afterOf(qs[1]) - afterOf(qs[0])) <= 60);
+});
+
+test("AC-9.6 no subject, sender or snippet in status, the run record or error text", async () => {
+  const c = await setup({ threads: REPLY.threads.map((x) => (x.id === "t-s1" ? { ...x, class: "urgent" } : x)) });
+  const bad = await run(c.env, "run");
+  const hubDown = await setup();
+  setDevice(hubDown.t.env, "dev-1", "http://127.0.0.1:9");
+  const down = await run(hubDown.env, "run");
+  const noModel = await setup();
+  const fail = await run({ ...noModel.env, FAKE_CLAUDE_MODE: "nonjson" }, "run");
+  const texts: string[] = [];
+  for (const [ctx, r] of [[c, bad], [hubDown, down], [noModel, fail]] as const) {
+    texts.push(r.out, r.err, (await run(ctx.env, "status")).out);
+    texts.push(JSON.stringify(db(ctx, (s) => s.lastRuns("email"))));
+  }
+  const all = texts.join("\n");
+  for (const s of LEAKS) assert.ok(!all.includes(s), `leaked ${s}`);
+  assert.match(all, /classif/);
+});
+
+test("AC-9.7 the Gmail client only issues GET requests", async () => {
+  const c = await setup();
+  assert.equal((await run(c.env, "run")).rc, 0);
+  await run(c.env, "run", "--print");
+  assert.ok(c.g.gmailRequests.length >= 6, `few requests: ${c.g.gmailRequests.length}`);
+  assert.deepEqual([...new Set(c.g.gmailRequests.map((r) => r.method))], ["GET"]);
+  const src = readFileSync(new URL("../src/email/gmail.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /method\s*:\s*["'`](POST|PUT|PATCH|DELETE)/i);
+  assert.doesNotMatch(src, /\/(send|drafts|modify|trash|batchModify|batchDelete)\b/);
+});
