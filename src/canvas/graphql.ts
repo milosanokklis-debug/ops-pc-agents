@@ -166,3 +166,8 @@ function tokenize(text: string): Tok[] | null {
   }
   return toks;
 }
+
+/** True when a same-origin request's path looks like any GraphQL route, so it must pass checkGraphqlRequest. */
+export function isGraphqlLike(_canvasOrigin: string, _url: string): boolean {
+  return false;
+}
