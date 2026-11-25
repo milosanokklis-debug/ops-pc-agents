@@ -38,12 +38,30 @@ export function googleSettings(env: Env): GoogleSettings {
   }
   const secs = Number(env.OPS_PC_OAUTH_TIMEOUT_SEC || 300);
   return {
-    authUrl: env.OPS_PC_GOOGLE_AUTH_URL || "https://accounts.google.com/o/oauth2/v2/auth",
-    tokenUrl: env.OPS_PC_GOOGLE_TOKEN_URL || "https://oauth2.googleapis.com/token",
+    authUrl: endpoint(env, "OPS_PC_GOOGLE_AUTH_URL", "https://accounts.google.com/o/oauth2/v2/auth"),
+    tokenUrl: endpoint(env, "OPS_PC_GOOGLE_TOKEN_URL", "https://oauth2.googleapis.com/token"),
     redirectUri,
     timeoutMs: (Number.isFinite(secs) && secs > 0 ? secs : 300) * 1000,
   };
 }
+
+/** The code and client secret go to these: https only, plain http only on loopback (tests). */
+function endpoint(env: Env, key: string, fallback: string): string {
+  const v = env[key];
+  if (!v) return fallback;
+  let u: URL | null = null;
+  try {
+    u = new URL(v);
+  } catch {
+    // reported below
+  }
+  if (!u || !(u.protocol === "https:" || (u.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(u.hostname)))) {
+    throw new Error(`${key} must be an https URL`);
+  }
+  return v;
+}
+
+const TOKEN_TIMEOUT_MS = 30_000;
 
 interface Client {
   client_id: string;
@@ -75,8 +93,14 @@ export function setupClient(env: Env, input: string): string {
 function loadClient(env: Env): Client {
   const raw = secretStore(env).get(CLIENT_ACCOUNT);
   if (!raw) throw new Error("no Google client stored: run ops-pc email setup-client first");
-  const c = JSON.parse(raw) as Client;
-  if (!c.client_id || !c.client_secret) throw new Error("the stored Google client is damaged: run ops-pc email setup-client again");
+  let c: Client;
+  try {
+    c = JSON.parse(raw) as Client;
+  } catch {
+    // A parse error would quote the stored text.
+    throw new Error("the stored Google client is damaged: run ops-pc email setup-client again");
+  }
+  if (!c?.client_id || !c.client_secret) throw new Error("the stored Google client is damaged: run ops-pc email setup-client again");
   return c;
 }
 
@@ -86,6 +110,7 @@ async function tokenRequest(fetchFn: typeof fetch, url: string, form: Record<str
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
     body: new URLSearchParams(form).toString(),
+    signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
   });
   let body: Record<string, unknown> = {};
   try {
@@ -131,9 +156,13 @@ interface Callback {
   res: ServerResponse;
 }
 
-/** Listens on the redirect's loopback host and port and resolves with the first request to its path. */
-async function listen(redirect: URL): Promise<{ next: Promise<Callback>; close: () => Promise<void> }> {
+/**
+ * Listens on the redirect's loopback host and port. Resolves with the first request to its path that carries
+ * the expected state; any other request is refused and the wait goes on (a stray request cannot end the sign-in).
+ */
+async function listen(redirect: URL, state: string): Promise<{ next: Promise<Callback>; close: () => Promise<void> }> {
   let resolve!: (c: Callback) => void;
+  let settled = false;
   const next = new Promise<Callback>((r) => (resolve = r));
   const handler = (req: IncomingMessage, res: ServerResponse) => {
     const u = new URL(req.url ?? "/", "http://loopback");
@@ -142,6 +171,12 @@ async function listen(redirect: URL): Promise<{ next: Promise<Callback>; close: 
       res.end("not found");
       return;
     }
+    const got = u.searchParams.get("state") ?? "";
+    if (settled || !got || !safeEq(got, state)) {
+      void answer(res, 400, "ops-pc: this sign-in link does not match the one ops-pc started; nothing stored");
+      return;
+    }
+    settled = true;
     resolve({ params: u.searchParams, res });
   };
   const hosts = redirect.hostname === "localhost" ? ["127.0.0.1", "::1"] : [redirect.hostname.replace(/^\[|\]$/g, "")];
@@ -155,8 +190,9 @@ async function listen(redirect: URL): Promise<{ next: Promise<Callback>; close: 
       });
       servers.push(s);
     } catch (e) {
-      // ::1 may be missing on this machine; the first host must work.
-      if (i === 0) {
+      // ::1 may be missing on this machine (then the browser falls back to 127.0.0.1); anything else is fatal.
+      const code = (e as NodeJS.ErrnoException).code;
+      if (i === 0 || (code !== "EADDRNOTAVAIL" && code !== "EAFNOSUPPORT")) {
         await Promise.all(servers.map((x) => new Promise((r) => x.close(r))));
         throw new Error(`cannot listen on ${redirect.host}: ${(e as NodeJS.ErrnoException).code ?? "error"}`);
       }
@@ -176,9 +212,12 @@ async function listen(redirect: URL): Promise<{ next: Promise<Callback>; close: 
   return { next, close };
 }
 
-function answer(res: ServerResponse, status: number, text: string) {
-  res.writeHead(status, { "content-type": "text/plain; charset=utf-8", connection: "close" });
-  res.end(text + "\n");
+/** Resolves once the response has gone out, so closing the listener does not cut it short. */
+function answer(res: ServerResponse, status: number, text: string): Promise<void> {
+  return new Promise((r) => {
+    res.writeHead(status, { "content-type": "text/plain; charset=utf-8", connection: "close" });
+    res.end(text + "\n", () => r());
+  });
 }
 
 function openBrowser(env: Env, url: string) {
@@ -220,7 +259,7 @@ export async function login(label: string, io: Io): Promise<number> {
     auth.searchParams.set(k, v);
   }
 
-  const server = await listen(redirect);
+  const server = await listen(redirect, state);
   let timer: NodeJS.Timeout | undefined;
   try {
     io.out(`Sign in to the mailbox "${label}" in your browser. If it does not open, open this URL:`);
@@ -232,13 +271,11 @@ export async function login(label: string, io: Io): Promise<number> {
       io.err(`sign-in timed out after ${Math.round(s.timeoutMs / 1000)}s; nothing stored`);
       return 1;
     }
-    const fail = (status: number, msg: string) => {
-      answer(cb.res, status, `ops-pc: ${msg}`);
+    const fail = async (status: number, msg: string) => {
+      await answer(cb.res, status, `ops-pc: ${msg}`);
       io.err(msg);
       return 1;
     };
-    const got = cb.params.get("state") ?? "";
-    if (!got || !safeEq(got, state)) return fail(400, "sign-in refused: the callback state does not match; nothing stored");
     const error = cb.params.get("error");
     if (error) return fail(400, `Google sign-in failed: ${/^[a-z_]{1,40}$/.test(error) ? error : "error"}; nothing stored`);
     const code = cb.params.get("code");
@@ -263,9 +300,15 @@ export async function login(label: string, io: Io): Promise<number> {
     const address = emailFromIdToken(t.id_token);
     if (!address) return fail(502, "Google sent no email address; nothing stored");
 
-    const where = secretStore(io.env).set(`gmail:${label}`, t.refresh_token);
-    saveMailbox(io.env, { label, address });
-    answer(cb.res, 200, "ops-pc: signed in. You can close this tab.");
+    // Mailbox first: a mailbox without a token asks to sign in again; a token without a mailbox is never used.
+    let where: string;
+    try {
+      saveMailbox(io.env, { label, address });
+      where = secretStore(io.env).set(`gmail:${label}`, t.refresh_token);
+    } catch {
+      return fail(500, `could not store the sign-in for "${label}"; run ops-pc email login ${label} again`);
+    }
+    await answer(cb.res, 200, "ops-pc: signed in. You can close this tab.");
     io.out(`Signed in "${label}" as ${address}. Refresh token stored in ${where}.`);
     return 0;
   } finally {

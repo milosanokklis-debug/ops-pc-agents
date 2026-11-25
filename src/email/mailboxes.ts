@@ -16,8 +16,13 @@ export function mailboxesFile(env: Env): string {
 export function listMailboxes(env: Env): Mailbox[] {
   const f = mailboxesFile(env);
   if (!existsSync(f)) return [];
-  const list = JSON.parse(readFileSync(f, "utf8")) as unknown;
-  if (!Array.isArray(list)) throw new Error(`${f} is not a mailbox list`);
+  let list: unknown;
+  try {
+    list = JSON.parse(readFileSync(f, "utf8"));
+  } catch {
+    list = null;
+  }
+  if (!Array.isArray(list)) throw new Error(`${f} is damaged: remove it and sign in again with ops-pc email login <label>`);
   return list.filter((m): m is Mailbox => typeof m?.label === "string" && typeof m?.address === "string");
 }
 

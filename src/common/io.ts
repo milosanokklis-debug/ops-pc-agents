@@ -19,13 +19,24 @@ export function processIo(): Io {
     stdin: async () => {
       // A terminal does not echo what is typed (secrets are pasted here); piped input is read as is.
       const tty = process.stdin.isTTY;
-      if (tty) spawnSync("stty", ["-echo"], { stdio: ["inherit", "ignore", "ignore"] });
+      const echo = () => spawnSync("stty", ["echo"], { stdio: ["inherit", "ignore", "ignore"] });
+      const onInt = () => {
+        echo();
+        process.exit(130);
+      };
+      if (tty) {
+        spawnSync("stty", ["-echo"], { stdio: ["inherit", "ignore", "ignore"] });
+        process.once("SIGINT", onInt);
+      }
       try {
         const chunks: Buffer[] = [];
         for await (const c of process.stdin) chunks.push(c as Buffer);
         return Buffer.concat(chunks).toString("utf8");
       } finally {
-        if (tty) spawnSync("stty", ["echo"], { stdio: ["inherit", "ignore", "ignore"] });
+        if (tty) {
+          process.off("SIGINT", onInt);
+          echo();
+        }
       }
     },
     fetch: globalThis.fetch,
