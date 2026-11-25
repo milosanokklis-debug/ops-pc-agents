@@ -22,6 +22,8 @@ export const ACCESS_SECRET = "access-client-secret";
 const MAX_TURNS = 40;
 const MAX_ACTIONS = 5;
 const CONFIRM = new Set(["yes", "confirm"]);
+/** A held job older than this is dropped instead of run. */
+const HOLD_MS = 30 * 60_000;
 
 export interface Turn {
   role: "owner" | "concierge";
@@ -125,6 +127,8 @@ const day = (v: unknown, name: string): string => {
   if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(v))) throw new Refused(`${name} must be YYYY-MM-DD`);
   return v;
 };
+/** Hub text is untrusted: one line, no control characters, so it cannot forge reply lines or terminal escapes. */
+const clean = (v: unknown, n = 200) => String(v ?? "").replace(/[\u0000-\u001f\u007f-\u009f\s]+/g, " ").trim().slice(0, n);
 const when = (iso: string | null | undefined) => (iso ? iso.replace("T", " ").replace(/:\d{2}(\.\d+)?Z$/, " UTC") : "");
 
 export interface Turnout {
@@ -139,8 +143,8 @@ interface Ctx {
 }
 
 function listing(ctx: Ctx, tasks: { id: string; title: string; due_at?: string | null }[], blocks: string[] = []): string[] {
-  ctx.store.setState(AGENT, `list:${ctx.id}`, JSON.stringify(tasks.map((t) => t.id)));
-  const lines = tasks.map((t, i) => `#${i + 1} ${t.title}${t.due_at ? ` (due ${when(t.due_at)})` : ""}`);
+  ctx.store.setState(AGENT, `list:${ctx.id}`, JSON.stringify(tasks.map((t) => ({ id: t.id, title: clean(t.title) }))));
+  const lines = tasks.map((t, i) => `#${i + 1} ${clean(t.title)}${t.due_at ? ` (due ${when(clean(t.due_at, 40))})` : ""}`);
   return [...lines, ...blocks];
 }
 
@@ -183,7 +187,7 @@ async function run(ctx: Ctx, a: Action): Promise<string[]> {
       const q = (await deviceCall(ctx.env, "GET", `/quick/${which}`, undefined, ctx.f)) as QuickAnswer;
       const items = q.items ?? [];
       const tasks = items.filter((i) => i.type === "task");
-      const blocks = items.filter((i) => i.type === "block").map((b) => `- ${b.title} ${when(b.start_at)} to ${when(b.end_at)}`);
+      const blocks = items.filter((i) => i.type === "block").map((b) => `- ${clean(b.title)} ${when(clean(b.start_at, 40))} to ${when(clean(b.end_at, 40))}`);
       const lines = listing(ctx, tasks, blocks);
       return lines.length ? lines : [q.text || "Nothing."];
     }
@@ -192,29 +196,31 @@ async function run(ctx: Ctx, a: Action): Promise<string[]> {
       const to = day(g.to, "to");
       const s = (await deviceCall(ctx.env, "GET", `/schedule?from=${from}&to=${to}`, undefined, ctx.f)) as Schedule;
       const blocks = s.blocks ?? [];
-      return blocks.length ? blocks.map((b) => `- ${b.title} ${when(b.start_at)} to ${when(b.end_at)}`) : ["No calendar blocks then."];
+      return blocks.length ? blocks.map((b) => `- ${clean(b.title)} ${when(clean(b.start_at, 40))} to ${when(clean(b.end_at, 40))}`) : ["No calendar blocks then."];
     }
     case "capture_task": {
-      const title = str(g.title, "title", 200);
+      const title = clean(str(g.title, "title", 200));
+      const due = g.due_at === undefined || g.due_at === null ? null : deadline(g.due_at);
+      if (g.due_at && !due) throw new Refused("due_at must be YYYY-MM-DD or ISO 8601");
       const w = await write(ctx, "POST", "/tasks/upsert", {
         source: "manual", source_id: randomUUID(), lane: "personal", kind: "personal", title, url: null,
-        due_at: deadline(g.due_at), estimate_min: null, status: "open", important: false, meta: { via: "concierge" },
+        due_at: due, estimate_min: null, status: "open", important: false, meta: { via: "concierge" },
       });
       return [w.ok ? `Captured: ${title}` : `Capture of "${title}" ${w.note}`];
     }
     case "mark_progress": {
       const ref = /^#(\d{1,3})$/.exec(typeof g.task === "string" ? g.task.trim() : "");
-      const ids = JSON.parse(ctx.store.getState(AGENT, `list:${ctx.id}`) ?? "[]") as string[];
-      const id = ref ? ids[Number(ref[1]) - 1] : undefined;
-      if (!id) throw new Refused(`task ${String(g.task).slice(0, 20)} is not in the latest list (use "#n" from it)`);
+      const list = JSON.parse(ctx.store.getState(AGENT, `list:${ctx.id}`) ?? "[]") as { id: string; title: string }[];
+      const item = ref ? list[Number(ref[1]) - 1] : undefined;
+      if (!item) throw new Refused(`task ${String(g.task).slice(0, 20)} is not in the latest list (use "#n" from it)`);
       const answer = oneOf(g.answer, "answer", ["done", "partly", "not_started"] as const);
       const body: Record<string, unknown> = { answer };
       if (g.minutes_left !== undefined) {
         if (!Number.isInteger(g.minutes_left) || (g.minutes_left as number) < 0 || (g.minutes_left as number) > 10000) throw new Refused("minutes_left must be a whole number of minutes");
         body.minutes_left = g.minutes_left;
       }
-      const w = await write(ctx, "POST", `/tasks/${encodeURIComponent(id)}/progress`, body);
-      return [w.ok ? `Marked ${g.task} ${answer.replace("_", " ")}.` : `Progress on ${g.task} ${w.note}`];
+      const w = await write(ctx, "POST", `/tasks/${encodeURIComponent(item.id)}/progress`, body);
+      return [w.ok ? `Marked ${g.task} "${item.title}" ${answer.replace("_", " ")}.` : `Progress on ${g.task} "${item.title}" ${w.note}`];
     }
     case "answer_question": {
       const qid = str(g.question_id, "question_id", 64);
@@ -237,13 +243,15 @@ async function run(ctx: Ctx, a: Action): Promise<string[]> {
         idempotency_key: `concierge-${randomUUID()}`,
       };
       if (!/^[A-Za-z0-9._-]+$/.test(job.repo)) throw new Refused("repo must be a repo name");
-      ctx.store.setState(AGENT, `hold:${ctx.id}`, JSON.stringify(job));
-      return [`Job ready: ${job.title} (${job.repo}, ${job.path}). Reply "yes" or "confirm" to start it.`];
+      ctx.store.setState(AGENT, `hold:${ctx.id}`, JSON.stringify({ job, at: Date.now() }));
+      // The owner sees the whole prompt before saying yes: the model wrote it and may have read injected hub text.
+      return [`Job ready: ${clean(job.title)} (${job.repo}, ${clean(job.path)}). Prompt:`, ...job.prompt.split("\n").map((l) => `> ${clean(l, 8000)}`), `Reply "yes" or "confirm" within 30 minutes to start it.`];
     }
     case "propose_calendar_change": {
       const kind = oneOf(g.kind, "kind", ["add", "move", "delete", "other"] as const);
       const title = str(g.title, "title", 200);
       const detail = g.detail && typeof g.detail === "object" && !Array.isArray(g.detail) ? g.detail : {};
+      if (JSON.stringify(detail).length > 2000) throw new Refused("detail is too large");
       const w = await write(ctx, "POST", "/proposals", { kind, title, detail });
       return [w.ok ? `Proposed: ${title} (you approve it on the website).` : `Proposal "${title}" ${w.note}`];
     }
@@ -265,12 +273,15 @@ export async function answer(env: Env, conversationId: string, text: string, f: 
     const ctx: Ctx = { env, f, store, id: conversationId };
     const history = localHistory(store);
     const at = () => new Date().toISOString();
-    const held = store.getState(AGENT, `hold:${conversationId}`);
+    const raw = store.getState(AGENT, `hold:${conversationId}`);
     store.setState(AGENT, `hold:${conversationId}`, null);
+    const held = raw ? (JSON.parse(raw) as { job: JobInput; at: number }) : null;
 
     let reply: string;
     if (held && CONFIRM.has(text.trim().toLowerCase())) {
-      reply = await attempt("create_job", () => createJob(ctx, JSON.parse(held) as JobInput));
+      reply = Date.now() - held.at > HOLD_MS
+        ? "That job waited over 30 minutes, so it was dropped. Ask again to start it."
+        : await attempt("create_job", () => createJob(ctx, held.job));
     } else {
       const m = await runModel({ prompt: prompt(history.load(conversationId), text), schema: SCHEMA, validate, model: conciergeModel(env), tools: [] }, env);
       const lines = [m.say.trim()].filter(Boolean);
