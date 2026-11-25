@@ -14,8 +14,9 @@ export interface FakeHub {
   refused: number;
   /** Return a status to force for a request (e.g. 500, 422), or null to answer normally. */
   respond: (body: TaskInput) => number | null;
-  /** Every request that passed the signature check: method, full path with query, parsed body or null. */
-  requests: { method: string; path: string; body: unknown }[];
+  /** Every request that passed the signature check: method, full path with query, parsed body or null.
+   * Person calls (/v1, with a CF-Access-Client-Id header instead of a signature) are logged with person: true. */
+  requests: { method: string; path: string; body: unknown; person?: boolean }[];
   /** Answers a non-upsert request: return [status, body], or null for 404. */
   route: (method: string, path: string, body: unknown) => [number, unknown] | null;
   close(): Promise<void>;
@@ -40,6 +41,17 @@ export async function startFakeHub(device: { id: string; publicKey: string }): P
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(obj));
     };
+    // Person routes sit behind Cloudflare Access: a service token's headers stand in for it here.
+    if ((req.url ?? "").startsWith("/v1/")) {
+      if (!req.headers["cf-access-client-id"] || !req.headers["cf-access-client-secret"]) {
+        hub.refused++;
+        return send(403, { error: "forbidden", detail: "no access token" });
+      }
+      const parsed = body ? JSON.parse(body) : null;
+      hub.requests.push({ method: req.method ?? "", path: req.url ?? "", body: parsed, person: true });
+      const r = hub.route(req.method ?? "", req.url ?? "", parsed);
+      return r ? send(r[0], r[1]) : send(404, { error: "not_found", detail: req.url });
+    }
     const ts = String(req.headers["x-timestamp"] ?? "");
     const msg = await canonicalString(req.method ?? "", req.url ?? "", ts, body);
     const ok =
