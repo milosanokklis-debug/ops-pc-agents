@@ -6,6 +6,7 @@ import type { Io } from "../common/io.ts";
 import { paths, type Env } from "../common/paths.ts";
 import { openStore, type Store } from "../common/store.ts";
 import { deliver } from "../common/deliver.ts";
+import { deliverSends } from "../common/sends.ts";
 import { accessToken, SignInAgainError, TokenError } from "./oauth.ts";
 import { gmailClient, GmailError, type GmailThread } from "./gmail.ts";
 import { classify, ClassifyError, type Verdict } from "./classify.ts";
@@ -22,6 +23,18 @@ const REPLY_WINDOW_MS = 30 * 86_400_000;
 const printable = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ");
 
 const cursorKey = (label: string) => `cursor:${label}`;
+/** One calendar proposal per invite thread, ever: the send key is never queued twice. */
+const proposalKey = (label: string, thread: string) => `proposal:${label}:${thread}`;
+
+/** The proposal an invite becomes: add the event to the calendar, with a link back to the thread. */
+export function toProposal(m: Mailbox, task: TaskInput, v: Verdict) {
+  if (v.class !== "invite" || !v.event) return null;
+  return {
+    kind: "add" as const,
+    title: task.title,
+    detail: { start_at: v.event.start_at, end_at: v.event.end_at, source: "gmail", thread_id: task.source_id, mailbox: m.label, url: task.url },
+  };
+}
 export const knownKey = (label: string, thread: string) => `known:${label}:${thread}`;
 
 /** What a known thread keeps: its task, when it was created, and whether it is still open. */
@@ -130,13 +143,19 @@ export async function emailRun(args: string[], io: Io): Promise<number> {
         for (const { task, verdict } of r.kept) {
           io.out(`${m.label}  ${verdict.class.padEnd(10)} ${verdict.important ? "important    " : "not important"}  ${task.due_at ?? "no due date"}  ${printable(task.title)}  (${task.source_id})`);
         }
+        for (const { task, verdict } of r.kept) {
+          const p = toProposal(m, task, verdict);
+          if (p) io.out(`${m.label}  proposal   add ${p.detail.start_at}  ${printable(p.title)}  (${task.source_id})`);
+        }
         for (const task of r.replied) io.out(`${m.label}  replied    done           ${printable(task.title)}  (${task.source_id})`);
         io.out(`${m.label}: threads ${r.seen}, kept ${r.kept.length}, replied ${r.replied.length}`);
         continue;
       }
       const created = started.toISOString();
-      for (const { task } of r.kept) {
+      for (const { task, verdict } of r.kept) {
         store.queue(AGENT, task);
+        const p = toProposal(m, task, verdict);
+        if (p && !store.getSend(proposalKey(m.label, task.source_id))) store.queueSend(AGENT, proposalKey(m.label, task.source_id), "POST", "/proposals", p);
         store.setState(AGENT, knownKey(m.label, task.source_id), JSON.stringify({ created_at: created, open: true, task } satisfies Known));
       }
       for (const task of r.replied) {
@@ -148,6 +167,9 @@ export async function emailRun(args: string[], io: Io): Promise<number> {
       store.setState(AGENT, cursorKey(m.label), String(startedS - OVERLAP_S));
       // The tasks are in the outbox now; a delivery that throws leaves them for the next run.
       const d = await deliver(store, AGENT, io.env).catch(() => ({ delivered: 0, pending: store.pending(AGENT).length, error: "delivery failed" }));
+      // Proposals go after the tasks; a refused or failed one stays queued for the next run.
+      const ps = await deliverSends(store, AGENT, io.env).catch(() => ({ delivered: 0, pending: store.pendingSends(AGENT).length, error: "proposal delivery failed" }));
+      if (ps.error && !d.error) d.error = `proposals: ${ps.error}`;
       // Hub error details can echo a task's fields: keep only the part before the first colon.
       const error = d.error ? `delivery stopped: ${d.error.split(":")[0]}` : null;
       store.recordRun({ agent: AGENT, scope: m.label, started_at: created, finished_at: new Date().toISOString(), seen: r.seen, delivered: d.delivered, error });

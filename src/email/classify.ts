@@ -15,6 +15,8 @@ export interface Verdict {
   important: boolean;
   /** ISO time in UTC, or null. */
   due_at: string | null;
+  /** For an invite: the event's start and end in UTC, when the mail states a start. */
+  event: { start_at: string; end_at: string | null } | null;
 }
 
 export class ClassifyError extends Error {}
@@ -33,6 +35,12 @@ const SCHEMA = {
           class: { type: "string", enum: [...CLASSES] },
           important: { type: "boolean" },
           due_at: { type: ["string", "null"], description: "ISO 8601 UTC deadline stated in the mail, else null" },
+          event: {
+            type: ["object", "null"],
+            description: "Invites only: the event's ISO 8601 UTC start and end stated in the mail, else null",
+            properties: { start_at: { type: "string" }, end_at: { type: ["string", "null"] } },
+            required: ["start_at", "end_at"],
+          },
         },
         required: ["id", "class", "important", "due_at"],
       },
@@ -59,6 +67,21 @@ function brief(t: GmailThread) {
     owner_in_thread: t.messages.some((m) => m.sent),
     messages: t.messages.length,
   };
+}
+
+const isoOrNull = (v: unknown): string | null => {
+  if (typeof v !== "string" || !v) return null;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+};
+
+/** An event needs a valid start; an end before the start is dropped. */
+function eventOf(v: unknown): Verdict["event"] {
+  if (!v || typeof v !== "object") return null;
+  const start = isoOrNull((v as { start_at?: unknown }).start_at);
+  if (!start) return null;
+  const end = isoOrNull((v as { end_at?: unknown }).end_at);
+  return { start_at: start, end_at: end && end > start ? end : null };
 }
 
 export async function classify(threads: GmailThread[], env: Env): Promise<Map<string, Verdict>> {
@@ -90,7 +113,7 @@ async function classifyBatch(threads: GmailThread[], rule: string, env: Env): Pr
           if (!Array.isArray(list)) throw new Error("bad");
           const m = new Map<string, Verdict>();
           for (const e of list) {
-            const { id, class: cls, important, due_at } = (e ?? {}) as Record<string, unknown>;
+            const { id, class: cls, important, due_at, event } = (e ?? {}) as Record<string, unknown>;
             if (typeof id !== "string" || !ids.has(id)) continue;
             if (m.has(id)) throw new Error("bad");
             if (!CLASSES.includes(cls as EmailClass) || typeof important !== "boolean") throw new Error("bad");
@@ -99,7 +122,7 @@ async function classifyBatch(threads: GmailThread[], rule: string, env: Env): Pr
               const d = new Date(due_at);
               due = Number.isNaN(d.getTime()) ? null : d.toISOString();
             }
-            m.set(id, { class: cls as EmailClass, important, due_at: due });
+            m.set(id, { class: cls as EmailClass, important, due_at: due, event: cls === "invite" ? eventOf(event) : null });
           }
           if (m.size !== ids.size) throw new Error("bad");
           return m;
