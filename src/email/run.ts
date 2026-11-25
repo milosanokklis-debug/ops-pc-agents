@@ -13,6 +13,11 @@ import { listMailboxes, type Mailbox } from "./mailboxes.ts";
 
 const AGENT = "email";
 const DAY_S = 86_400;
+/** The cursor is set this far before the run started, so mail Gmail indexes late is not missed. */
+const OVERLAP_S = 60;
+
+/** Mail text printed to a terminal: no control characters (escape sequences). */
+const printable = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ");
 
 const cursorKey = (label: string) => `cursor:${label}`;
 export const knownKey = (label: string, thread: string) => `known:${label}:${thread}`;
@@ -62,7 +67,10 @@ async function readMailbox(m: Mailbox, store: Store, io: Io, since: number): Pro
   const ids = await gmail.listThreads(`after:${since}`);
   const fresh = ids.filter((id) => store.getState(AGENT, knownKey(m.label, id)) === null);
   const threads: GmailThread[] = [];
-  for (const id of fresh) threads.push(await gmail.getThread(id));
+  for (const id of fresh) {
+    const t = await gmail.getThread(id);
+    if (t) threads.push(t);
+  }
   const verdicts = await classify(threads, io.env);
   const kept = threads
     .map((t) => ({ t, v: verdicts.get(t.id)! }))
@@ -107,7 +115,7 @@ export async function emailRun(args: string[], io: Io): Promise<number> {
       }
       if (print) {
         for (const { task, verdict } of r.kept) {
-          io.out(`${m.label}  ${verdict.class.padEnd(10)} ${verdict.important ? "important    " : "not important"}  ${task.due_at ?? "no due date"}  ${task.title}  (${task.source_id})`);
+          io.out(`${m.label}  ${verdict.class.padEnd(10)} ${verdict.important ? "important    " : "not important"}  ${task.due_at ?? "no due date"}  ${printable(task.title)}  (${task.source_id})`);
         }
         io.out(`${m.label}: threads ${r.seen}, kept ${r.kept.length}`);
         continue;
@@ -117,8 +125,9 @@ export async function emailRun(args: string[], io: Io): Promise<number> {
         store.queue(AGENT, task);
         store.setState(AGENT, knownKey(m.label, task.source_id), JSON.stringify({ created_at: created, open: true } satisfies Known));
       }
-      store.setState(AGENT, cursorKey(m.label), String(startedS));
-      const d = await deliver(store, AGENT, io.env);
+      store.setState(AGENT, cursorKey(m.label), String(startedS - OVERLAP_S));
+      // The tasks are in the outbox now; a delivery that throws leaves them for the next run.
+      const d = await deliver(store, AGENT, io.env).catch(() => ({ delivered: 0, pending: store.pending(AGENT).length, error: "delivery failed" }));
       // Hub error details can echo a task's fields: keep only the part before the first colon.
       const error = d.error ? `delivery stopped: ${d.error.split(":")[0]}` : null;
       store.recordRun({ agent: AGENT, scope: m.label, started_at: created, finished_at: new Date().toISOString(), seen: r.seen, delivered: d.delivered, error });

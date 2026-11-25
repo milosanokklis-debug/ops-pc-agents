@@ -41,6 +41,9 @@ const SCHEMA = {
   required: ["threads"],
 };
 
+/** Threads per model call: a large backlog goes in several calls, so one call never grows past a timeout. */
+const BATCH = 50;
+
 const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n) + "…" : s);
 
 /** What the model sees of a thread: the latest message from someone else, and whether the owner wrote in it. */
@@ -59,8 +62,16 @@ function brief(t: GmailThread) {
 }
 
 export async function classify(threads: GmailThread[], env: Env): Promise<Map<string, Verdict>> {
-  if (threads.length === 0) return new Map();
+  const all = new Map<string, Verdict>();
+  if (threads.length === 0) return all;
   const rule = readFileSync(RULE_FILE, "utf8");
+  for (let i = 0; i < threads.length; i += BATCH) {
+    for (const [k, v] of await classifyBatch(threads.slice(i, i + BATCH), rule, env)) all.set(k, v);
+  }
+  return all;
+}
+
+async function classifyBatch(threads: GmailThread[], rule: string, env: Env): Promise<Map<string, Verdict>> {
   const ids = new Set(threads.map((t) => t.id));
   const prompt =
     "You sort a student's email threads. Follow this rule exactly:\n\n" +
