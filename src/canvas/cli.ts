@@ -35,7 +35,7 @@ export async function canvasCommand(args: string[], io: Io): Promise<number> {
       const cards = r.page.json().find((j) => j.path.startsWith("/api/v1/dashboard/dashboard_cards"))?.body;
       const first = Array.isArray(cards) ? String((cards[0] as { id?: unknown } | undefined)?.id ?? "") : "";
       if (/^\d+$/.test(first)) await r.page.goto(`${s.canvasUrl}/courses/${first}/assignments`);
-      for (const j of r.page.json()) io.out(`${j.method} ${j.path.split("?")[0]} ${j.status} ${shape(j.body)}`);
+      for (const j of r.page.json()) io.out(`${j.method} ${j.path.split("?")[0]}${j.operations ? ` ${j.operations.join(",")}` : ""} ${j.status} ${shape(j.body)}`);
       for (const a of r.page.aborted()) io.out(`aborted ${a.method} ${a.path}`);
       return 0;
     } catch (e) {

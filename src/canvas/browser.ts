@@ -1,8 +1,10 @@
 // Drives Chrome read-only. The reader's page handle can only open pages and read what they loaded:
-// no click/fill/type/submit. Every non-GET request the page makes is aborted and logged.
+// no click/fill/type/submit. Every non-GET request the page makes is aborted and logged, except a
+// read-only GraphQL query to the Canvas origin's /api/graphql (see graphql.ts).
 // Canvas data comes from the JSON the pages load themselves; the reader never issues its own requests.
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { isSignInPage } from "./signin.ts";
+import { checkGraphqlRequest } from "./graphql.ts";
 import { dirname } from "node:path";
 import { chromium, type BrowserContext, type Response } from "playwright";
 
@@ -87,16 +89,31 @@ export async function openReader(o: ReaderOptions): Promise<Reader> {
   const ctx = await launchProfile(o);
   const collected: CollectedJson[] = [];
   const aborted: AbortedRequest[] = [];
+  const graphqlOps: string[] = [];
+  // Operation names per GraphQL request the reader let through, so its response can be labelled.
+  const opsOf = new WeakMap<object, string[]>();
   const reads = new Set<Promise<void>>();
   // Aborted writes are logged by path only: a query string can carry tokens.
   const pathOf = (u: string) => new URL(u).pathname;
 
   // Read only: anything but GET/HEAD is aborted before it leaves the browser. Sign-in state is
   // judged from where GETs land (redirects) and the page's form, so no write is ever needed.
+  // The one exception is a GraphQL query (A 5): same origin, exact path /api/graphql, query definitions only.
+  // A GET to that path is checked the same way, so a mutation cannot ride in a query string either.
   await ctx.route("**/*", (route) => {
     const req = route.request();
     const m = req.method();
-    if (m === "GET" || m === "HEAD") return route.continue();
+    const u = new URL(req.url());
+    const graphqlPath = u.origin === origin && u.pathname === "/api/graphql";
+    if ((m === "GET" || m === "HEAD") && !graphqlPath) return route.continue();
+    if (m === "GET" || m === "HEAD" || m === "POST") {
+      const d = checkGraphqlRequest(origin, m, req.url(), req.postData());
+      if (d.allow) {
+        graphqlOps.push(...d.ops);
+        opsOf.set(req, d.ops);
+        return route.continue();
+      }
+    }
     aborted.push({ method: m, path: pathOf(req.url()) });
     return route.abort("blockedbyclient");
   });
@@ -108,12 +125,13 @@ export async function openReader(o: ReaderOptions): Promise<Reader> {
 
   const onResponse = (res: Response) => {
     const u = new URL(res.url());
-    if (u.origin !== origin || !u.pathname.startsWith("/api/v1/")) return;
+    const operations = opsOf.get(res.request());
+    if (u.origin !== origin || !(u.pathname.startsWith("/api/v1/") || (u.pathname === "/api/graphql" && operations))) return;
     if (!(res.headers()["content-type"] ?? "").includes("json")) return;
     const read = res
       .text()
       .then((text) => {
-        collected.push({ method: res.request().method(), path: u.pathname + u.search, status: res.status(), body: JSON.parse(text.replace(/^while\(1\);/, "")) });
+        collected.push({ method: res.request().method(), path: u.pathname + u.search, status: res.status(), body: JSON.parse(text.replace(/^while\(1\);/, "")), ...(operations ? { operations: [...operations] } : {}) });
       })
       .catch(() => {})
       .finally(() => reads.delete(read));
@@ -146,7 +164,7 @@ export async function openReader(o: ReaderOptions): Promise<Reader> {
     hasSignInForm: async () => (await pw.locator(SIGN_IN_FORM).count()) > 0,
     json: () => [...collected],
     aborted: () => [...aborted],
-    graphqlOps: () => [],
+    graphqlOps: () => [...graphqlOps],
   };
   return {
     page,
