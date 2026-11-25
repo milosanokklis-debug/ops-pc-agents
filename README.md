@@ -155,6 +155,7 @@ How each feed uses the model:
 | `OPS_PC_SCHOLARSHIP_CRITERIA` | `scholarships/criteria.md` |
 | `OPS_PC_ACCESS_TEAM`, `OPS_PC_CONCIERGE_AUD` | unset: `concierge serve` refuses to start |
 | `OPS_PC_CONCIERGE_PORT`, `OPS_PC_CONCIERGE_MODEL` | 8788, `sonnet` (any haiku model falls back to sonnet) |
+| `OPS_PC_PERSON_URL` | the hub URL (where the concierge sends person-only calls with the service token) |
 | `OPS_PC_KOKORO_URL`, `OPS_PC_ELEVENLABS_URL` | `http://127.0.0.1:8880`, `https://api.elevenlabs.io` |
 
 ## Owner steps (once)

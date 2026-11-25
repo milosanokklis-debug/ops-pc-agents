@@ -178,7 +178,8 @@ function person(ctx: Ctx) {
   const id = s.get(ACCESS_ID);
   const secret = s.get(ACCESS_SECRET);
   if (!id || !secret) return null;
-  return personClient({ baseUrl: hubSettings(ctx.env).url, headers: { "CF-Access-Client-Id": id, "CF-Access-Client-Secret": secret }, fetch: ctx.f });
+  // Person routes live on the hub's own host; OPS_PC_PERSON_URL only moves them (tests, a separate Access hostname).
+  return personClient({ baseUrl: ctx.env.OPS_PC_PERSON_URL || hubSettings(ctx.env).url, headers: { "CF-Access-Client-Id": id, "CF-Access-Client-Secret": secret }, fetch: ctx.f });
 }
 const NOT_SET_UP = "not set up: the Cloudflare Access service token for person-only actions is missing (`ops-pc concierge setup-token`)";
 
