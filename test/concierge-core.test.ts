@@ -6,6 +6,7 @@ import { main } from "../src/cli.ts";
 import { loadPrivateKey, publicKeyOf, setDevice } from "../src/common/device.ts";
 import { secretStore } from "../src/common/secrets.ts";
 import { startFakeHub, type FakeHub } from "./helpers/fake-hub.ts";
+import { startFakePerson } from "./helpers/fake-person.ts";
 import { testEnv, captureIo } from "./helpers/env.ts";
 
 // Made-up tasks and calendar blocks.
@@ -19,7 +20,8 @@ const TODAY = {
 };
 
 const hubs: FakeHub[] = [];
-after(() => Promise.allSettled(hubs.map((h) => h.close())));
+const closers: (() => Promise<void>)[] = [];
+after(() => Promise.allSettled([...hubs.map((h) => h.close()), ...closers.map((c) => c())]));
 
 async function setup() {
   const t = testEnv();
@@ -38,9 +40,12 @@ async function setup() {
     if (method === "POST" && path.startsWith("/v1/questions/")) return [200, { id: "j-2" }];
     return null;
   };
+  // Person-only routes (/v1) are served apart here; in production OPS_PC_PERSON_URL is unset and they use the hub URL.
+  const person = await startFakePerson(hub);
+  closers.push(() => person.close());
   const claudeDir = join(t.root, "claude");
   mkdirSync(claudeDir);
-  const env: Record<string, string | undefined> = { ...t.env, FAKE_CLAUDE_DIR: claudeDir, ANTHROPIC_API_KEY: "sk-should-not-pass" };
+  const env: Record<string, string | undefined> = { ...t.env, FAKE_CLAUDE_DIR: claudeDir, ANTHROPIC_API_KEY: "sk-should-not-pass", OPS_PC_PERSON_URL: person.url };
   return { t, hub, env, claudeDir };
 }
 
@@ -124,7 +129,7 @@ test("AC-5.3 each action goes to its hub route", async () => {
     assert.equal(got.length, 1, `${JSON.stringify(c.action)}: ${JSON.stringify(got)}`);
     assert.equal(got[0].method, c.method);
     assert.match(got[0].path, c.path);
-    assert.equal(!!got[0].person, !!c.person);
+    assert.equal(!!(got[0] as { person?: boolean }).person, !!c.person);
   }
   const upsert = hub.calls.find((x) => x.title === "Buy stamps")!;
   assert.equal(upsert.source, "manual");
@@ -199,7 +204,7 @@ test("AC-5.4 create_job is held and runs only on an exact yes/confirm in the sam
   assert.equal(body.lane, "personal");
   assert.equal(typeof body.idempotency_key, "string");
   assert.ok((body.idempotency_key as string).length > 0);
-  assert.equal(jobs()[0].person, true);
+  assert.equal((jobs()[0] as { person?: boolean }).person, true);
   assert.match(r.out, /j-1|started|created/i);
   // Confirming again does not run it twice.
   reply(claudeDir, 6, "Yes to what?");
