@@ -86,6 +86,7 @@ How each feed uses the model:
 
 - **Sign-in.** It uses the planner's Google OAuth client. It is the same client, so there is no second one. The redirect is `http://localhost:8740/oauth2callback` (`OPS_PC_OAUTH_REDIRECT`), which the owner added to that client. The flow asks for `openid email gmail.readonly` offline with PKCE (S256) and a random state. A callback with the wrong state is refused, and the sign-in keeps waiting for the real one. A missing refresh token or a missing gmail.readonly grant stores nothing. A refused refresh token makes the mailbox report `sign in again: email login <label>`.
 - **Since the last run.** Each mailbox has a cursor: the last good run's start, less 60 s. Gmail is searched with `after:<cursor>`. The first run looks back 7 days (`OPS_PC_EMAIL_LOOKBACK_DAYS`). If a run finds more than 500 threads (`OPS_PC_EMAIL_MAX_THREADS`), the mailbox fails and its cursor stays, so nothing is skipped.
+- **Replies.** An open email task is checked for a reply for 30 days after it was created; after that it stays open and is not fetched again.
 - **Read only.** The Gmail client has GET calls only: the thread list, and threads with `format=metadata` (From and Subject). It has no send, draft, label, archive or delete call.
 - **No mail text in state.** Status, the run record and error text hold no subject, sender or snippet. `--print` shows subjects, with control characters stripped.
 

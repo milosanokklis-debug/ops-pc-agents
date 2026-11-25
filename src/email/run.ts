@@ -15,6 +15,8 @@ const AGENT = "email";
 const DAY_S = 86_400;
 /** The cursor is set this far before the run started, so mail Gmail indexes late is not missed. */
 const OVERLAP_S = 60;
+/** Replies are looked for this long after a task is created; older open tasks stay open and are not fetched. */
+const REPLY_WINDOW_MS = 30 * 86_400_000;
 
 /** Mail text printed to a terminal: no control characters (escape sequences). */
 const printable = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ");
@@ -79,7 +81,7 @@ async function readMailbox(m: Mailbox, store: Store, io: Io, since: number): Pro
   const replied: TaskInput[] = [];
   for (const [, value] of store.listState(AGENT, knownKey(m.label, ""))) {
     const k = JSON.parse(value) as Known;
-    if (!k.open) continue;
+    if (!k.open || Date.now() - Date.parse(k.created_at) > REPLY_WINDOW_MS) continue;
     const t = await gmail.getThread(k.task.source_id);
     if (t?.messages.some((x) => x.sent && x.at > Date.parse(k.created_at))) replied.push({ ...k.task, status: "done" });
   }

@@ -90,5 +90,3 @@ export function gmailClient(env: Env, token: string, fetchFn: typeof fetch) {
     },
   };
 }
-
-export type GmailClient = ReturnType<typeof gmailClient>;
