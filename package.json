@@ -11,7 +11,7 @@
     "test": "node --test --test-concurrency=1 \"test/**/*.test.ts\""
   },
   "dependencies": {
-    "@ops-hub/client": "file:vendor/ops-hub-client-0.1.0.tgz",
+    "@ops-hub/client": "file:vendor/ops-hub-client-0.2.0.tgz",
     "playwright": "1.65.1"
   },
   "devDependencies": {
