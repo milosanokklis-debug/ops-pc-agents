@@ -4,11 +4,13 @@ import { deviceCommand } from "./common/device-cli.ts";
 import { canvasCommand } from "./canvas/cli.ts";
 import { emailCommand } from "./email/cli.ts";
 import { timersCommand } from "./timers/timers.ts";
+import { scholarshipsCommand } from "./scholarships/run.ts";
 
 const USAGE = `usage: ops-pc <agent> <command>
   device init [--force] | set <id> [--url <hub url>] | show
   canvas login | probe | run [--print] | status
   email setup-client | login <label> | run [--print] | status
+  scholarships run [--print] | status
   timers install [--print] | status`;
 
 export async function main(argv: string[], io: Io = processIo()): Promise<number> {
@@ -21,6 +23,7 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
     if (agent === "device") return await deviceCommand(rest, io);
     if (agent === "canvas") return await canvasCommand(rest, io);
     if (agent === "email") return await emailCommand(rest, io);
+    if (agent === "scholarships") return await scholarshipsCommand(rest, io);
     if (agent === "timers") return await timersCommand(rest, io);
   } catch (e) {
     io.err(`ops-pc ${agent}: ${(e as Error).message}`);

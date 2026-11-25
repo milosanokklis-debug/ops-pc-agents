@@ -16,6 +16,9 @@ export interface ModelCall<T> {
   /** Checks structured_output; throws on anything unexpected. Its message is dropped. */
   validate: (out: unknown) => T;
   model?: string;
+  /** Tools the child may use (default none). Only read-only web tools are ever passed. */
+  tools?: ("WebSearch" | "WebFetch")[];
+  timeoutMs?: number;
 }
 
 const DEFAULT_MODEL = "sonnet";
@@ -53,12 +56,13 @@ export async function runModel<T>(call: ModelCall<T>, env: Env): Promise<T> {
     "--setting-sources", "user",
     "--strict-mcp-config",
     "--disable-slash-commands",
-    "--tools", "",
+    "--tools", (call.tools ?? []).join(","),
+    ...(call.tools?.length ? ["--allowedTools", call.tools.join(",")] : []),
     "--permission-mode", "dontAsk",
   ];
   const cwd = paths(env).stateDir;
   mkdirSync(cwd, { recursive: true, mode: 0o700 });
-  const timeout = Number(env.OPS_PC_MODEL_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS;
+  const timeout = call.timeoutMs || Number(env.OPS_PC_MODEL_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS;
 
   const stdout = await new Promise<string>((resolve, reject) => {
     const child = spawn(bin, args, { env: childEnv(env), cwd, stdio: ["pipe", "pipe", "ignore"], timeout });
