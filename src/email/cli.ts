@@ -1,6 +1,7 @@
-// `ops-pc email setup-client|login <label>` (run and status come in later steps).
+// `ops-pc email setup-client | login <label> | run [--print] | status`
 import type { Io } from "../common/io.ts";
 import { login, setupClient } from "./oauth.ts";
+import { emailRun, emailStatus } from "./run.ts";
 
 export async function emailCommand(args: string[], io: Io): Promise<number> {
   const [cmd, ...rest] = args;
@@ -10,6 +11,8 @@ export async function emailCommand(args: string[], io: Io): Promise<number> {
     return 0;
   }
   if (cmd === "login" && rest.length === 1) return login(rest[0], io);
+  if (cmd === "run") return emailRun(rest, io);
+  if (cmd === "status") return emailStatus(io);
   io.err("usage: ops-pc email setup-client | login <label> | run [--print] | status");
   return 2;
 }

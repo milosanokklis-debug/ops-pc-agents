@@ -46,7 +46,7 @@ export function googleSettings(env: Env): GoogleSettings {
 }
 
 /** The code and client secret go to these: https only, plain http only on loopback (tests). */
-function endpoint(env: Env, key: string, fallback: string): string {
+export function endpoint(env: Env, key: string, fallback: string): string {
   const v = env[key];
   if (!v) return fallback;
   let u: URL | null = null;
@@ -125,7 +125,7 @@ async function tokenRequest(fetchFn: typeof fetch, url: string, form: Record<str
   return body;
 }
 
-class TokenError extends Error {
+export class TokenError extends Error {
   code: string;
   constructor(code: string) {
     super(`token endpoint refused: ${code}`);
