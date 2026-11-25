@@ -198,3 +198,16 @@ test("AC-5.8 read-only GraphQL queries reach Canvas and are logged by name; ever
   assert.equal(got.method, "POST");
   assert.deepEqual(got.body, { data: { allCourses: [{ _id: "101", name: "Course A" }] } });
 });
+
+test("AC-6.0 probe finds a course from the GraphQL dashboard and opens its assignment list", async () => {
+  fc.mode = "signed-in";
+  fc.dashboard = "graphql";
+  fc.requests.length = 0;
+  const t = testEnv();
+  const io = captureIo({ ...t.env, OPS_PC_CANVAS_URL: fc.url, OPS_PC_BROWSER_CHANNEL: readerChannel() });
+  const rc = await main(["canvas", "probe"], io);
+  fc.dashboard = "cards";
+  assert.equal(rc, 0, io.errors.join("\n"));
+  assert.ok(fc.requests.includes("GET /courses/101/assignments"), fc.requests.join("\n"));
+  assert.ok(io.lines.some((l) => l.startsWith("POST /api/graphql GetUserCourseStatistics")), io.lines.join("\n"));
+});
