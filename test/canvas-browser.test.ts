@@ -1,7 +1,8 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { openReader, shape } from "../src/canvas/browser.ts";
+import { openReader, shape, launchProfile, saveSession } from "../src/canvas/browser.ts";
+import { readFileSync, statSync } from "node:fs";
 import { isSignInPage } from "../src/canvas/signin.ts";
 import { main } from "../src/cli.ts";
 import { startFakeCanvas } from "./helpers/fake-canvas.ts";
@@ -149,4 +150,30 @@ test("AC-5.6 service workers are blocked", async () => {
   await r.close();
   assert.ok(fc.requests.includes("GET /sw-blocked"), fc.requests.join("\n"));
   assert.ok(!fc.requests.includes("GET /sw-registered"));
+});
+
+test("AC-5.7 cookies saved at sign-in reach the Canvas host on the reader's first page", async () => {
+  fc.mode = "signed-in";
+  fc.cookies.length = 0;
+  const dir = tempDir();
+  const sessionFile = join(dir, "state", "canvas-session.json");
+  const login = await launchProfile({ profileDir: join(dir, "login-profile"), canvasUrl: fc.url, channel: readerChannel(), headless: true });
+  const lp = await login.newPage();
+  await lp.goto(fc.url + "/set-session");
+  // a cookie for another host must not be saved
+  await login.addCookies([{ name: "other", value: "x", domain: "example.test", path: "/" }]);
+  await saveSession(login, fc.url, sessionFile);
+  await login.close();
+
+  assert.equal(statSync(sessionFile).mode & 0o777, 0o600);
+  const saved = JSON.parse(readFileSync(sessionFile, "utf8")) as { name: string; domain: string }[];
+  assert.deepEqual(saved.map((c) => c.name).sort(), ["_normandy_session", "log_session_id"]);
+  assert.ok(saved.every((c) => c.domain === "127.0.0.1"), JSON.stringify(saved.map((c) => c.domain)));
+
+  // a different, empty profile: only the saved session can sign it in
+  const r = await openReader({ profileDir: join(dir, "reader-profile"), canvasUrl: fc.url, channel: readerChannel(), headless: true, sessionFile });
+  await r.page.goto(fc.url + "/whoami");
+  await r.close();
+  assert.match(fc.cookies[0] ?? "", /_normandy_session=fake-session-1/);
+  assert.match(fc.cookies[0] ?? "", /log_session_id=fake-log/);
 });

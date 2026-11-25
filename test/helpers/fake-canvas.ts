@@ -16,6 +16,8 @@ export interface FakeCanvas {
   requests: string[];
   /** "signed-in" | "login" (redirect to /login/canvas) | "off-host" (redirect to an SSO host) */
   mode: "signed-in" | "login" | "off-host";
+  /** Cookie headers seen on GET /whoami. */
+  cookies: string[];
   data: FakeCanvasData;
   close(): Promise<void>;
 }
@@ -37,7 +39,7 @@ const page = (script: string) =>
   `<!doctype html><html><head><title>Fake Canvas</title></head><body><div id=app>loading</div><script>${script}</script></body></html>`;
 
 export async function startFakeCanvas(data: FakeCanvasData = { cards: [], groups: {} }): Promise<FakeCanvas> {
-  const fc: FakeCanvas = { url: "", requests: [], mode: "signed-in", data, close: async () => {} };
+  const fc: FakeCanvas = { url: "", requests: [], mode: "signed-in", cookies: [], data, close: async () => {} };
   const server: Server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
     fc.requests.push(`${req.method} ${url.pathname}${url.search}`);
@@ -54,6 +56,14 @@ export async function startFakeCanvas(data: FakeCanvasData = { cards: [], groups
     if (p === "/form-frame") {
       return html(`<!doctype html><html><body><form id=f action="/api/v1/form-post" method="post"><input name=a value=1></form>
         <script>document.getElementById("f").submit();</script></body></html>`);
+    }
+    if (p === "/set-session") {
+      res.writeHead(200, { "content-type": "text/html", "set-cookie": ["_normandy_session=fake-session-1; Path=/; HttpOnly", "log_session_id=fake-log; Path=/"] });
+      return res.end("<!doctype html><p>signed in</p>");
+    }
+    if (p === "/whoami") {
+      fc.cookies.push(String(req.headers.cookie ?? ""));
+      return html("<!doctype html><p>me</p>");
     }
     if (p === "/sso") return html("<!doctype html><html><body><p>Single sign-on</p></body></html>");
     if (fc.mode !== "signed-in" && !p.startsWith("/sw")) {
