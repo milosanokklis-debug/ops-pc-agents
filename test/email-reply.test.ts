@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { main } from "../src/cli.ts";
 import { loadPrivateKey, publicKeyOf, setDevice } from "../src/common/device.ts";
 import { secretStore } from "../src/common/secrets.ts";
+import { openStore } from "../src/common/store.ts";
 import { saveMailbox } from "../src/email/mailboxes.ts";
 import { startFakeHub, type FakeHub } from "./helpers/fake-hub.ts";
 import { startFakeGoogle, CLIENT_ID, CLIENT_SECRET, type FakeGoogle } from "./helpers/fake-google.ts";
@@ -133,4 +134,23 @@ test("AC-10.3 email status shows per mailbox the last run, seen, delivered, pend
     assert.match(l, /pending 0/);
     assert.doesNotMatch(l, /error/);
   }
+});
+
+test("AC-10.1 an open task older than 30 days is no longer checked for replies", async () => {
+  const c = await setup();
+  assert.equal((await run(c.env, "run")).rc, 0);
+  const s = openStore(join(c.t.env.OPS_PC_HOME!, "state", "state.db"));
+  try {
+    const key = "known:school:t-a";
+    const k = JSON.parse(s.getState("email", key)!);
+    s.setState("email", key, JSON.stringify({ ...k, created_at: new Date(Date.now() - 31 * 24 * HOUR).toISOString() }));
+  } finally {
+    s.close();
+  }
+  c.g.gmail.school[0].messages.push({ id: "m7", at: Date.now() + 1000, labels: ["SENT"], from: "Me <school@example.test>", subject: "Re: Plan" });
+  const gets = threadGets(c, "t-a");
+  assert.equal((await run(c.env, "run")).rc, 0);
+  assert.equal(threadGets(c, "t-a"), gets, "old task checked");
+  assert.equal(upserts(c, "t-a").length, 1);
+  assert.ok(threadGets(c, "t-b") >= 2, "a recent open task is still checked");
 });
