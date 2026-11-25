@@ -1,4 +1,5 @@
 // What a command gets from the outside world; tests pass their own.
+import { spawnSync } from "node:child_process";
 import type { Env } from "./paths.ts";
 
 export interface Io {
@@ -16,9 +17,16 @@ export function processIo(): Io {
     out: (l) => console.log(l),
     err: (l) => console.error(l),
     stdin: async () => {
-      const chunks: Buffer[] = [];
-      for await (const c of process.stdin) chunks.push(c as Buffer);
-      return Buffer.concat(chunks).toString("utf8");
+      // A terminal does not echo what is typed (secrets are pasted here); piped input is read as is.
+      const tty = process.stdin.isTTY;
+      if (tty) spawnSync("stty", ["-echo"], { stdio: ["inherit", "ignore", "ignore"] });
+      try {
+        const chunks: Buffer[] = [];
+        for await (const c of process.stdin) chunks.push(c as Buffer);
+        return Buffer.concat(chunks).toString("utf8");
+      } finally {
+        if (tty) spawnSync("stty", ["echo"], { stdio: ["inherit", "ignore", "ignore"] });
+      }
     },
     fetch: globalThis.fetch,
   };
