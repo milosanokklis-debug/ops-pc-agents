@@ -53,10 +53,18 @@ export async function launchProfile(o: ReaderOptions): Promise<BrowserContext> {
   // serviceWorkers: "block" alone did not stop registration with the Chrome channel, so the API is also
   // removed before any page script runs, in the reader and in `canvas login` (so the profile never holds one).
   // A service worker could otherwise answer or send requests the reader does not see.
+  // Workers are removed too: route() sees a dedicated worker's HTTP requests, but routeWebSocket() does not
+  // see a worker's WebSocket, and init scripts do not run inside workers. The reader only needs the JSON
+  // the page itself loads, so a page that leans on workers fails to parse, visibly, rather than write.
   await ctx.addInitScript(() => {
-    try {
-      Object.defineProperty(Navigator.prototype, "serviceWorker", { get: () => undefined, configurable: false });
-    } catch {}
+    const drop = (o: object, k: string) => {
+      try {
+        Object.defineProperty(o, k, { get: () => undefined, configurable: false });
+      } catch {}
+    };
+    drop(Navigator.prototype, "serviceWorker");
+    drop(globalThis, "Worker");
+    drop(globalThis, "SharedWorker");
   });
   return ctx;
 }
@@ -100,15 +108,18 @@ export async function openReader(o: ReaderOptions): Promise<Reader> {
   };
   ctx.on("response", onResponse);
 
-  // A tab restored from the profile may have loaded before the guards were set: close it, use a fresh one.
-  for (const p of ctx.pages()) await p.close();
+  // A tab restored from the profile may have loaded before the guards were set: open a fresh one, close the rest.
+  const restored = ctx.pages();
   const pw = await ctx.newPage();
+  for (const p of restored) await p.close();
   const page: ReadOnlyPage = {
     async goto(url) {
       if (new URL(url).origin !== origin) throw new Error("the reader only opens Canvas pages");
       await pw.goto(url, { waitUntil: "load" });
       await pw.waitForLoadState("networkidle", { timeout: IDLE_MS }).catch(() => {});
       await Promise.allSettled([...reads]);
+      // Second layer: if a service worker got in anyway (say, from an old profile), stop using this profile.
+      if (ctx.serviceWorkers().length > 0) throw new Error("a service worker is active in the Canvas profile; refusing to read");
     },
     url: () => pw.url(),
     hasSignInForm: async () => (await pw.locator(SIGN_IN_FORM).count()) > 0,
@@ -127,8 +138,8 @@ export function shape(value: unknown, depth = 8): string {
   if (value !== null && typeof value === "object") {
     if (depth <= 0) return "{…}";
     const keys = Object.keys(value);
-    // A map keyed by ids or names: its keys are data, so print only how many there are.
-    if (keys.length > 0 && keys.every((k) => /^\d+$/.test(k))) return `{${keys.length} id keys}`;
+    // Keys that look like data (ids, names, uuids) rather than field names: print only how many there are.
+    if (keys.some((k) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || /\d{3,}/.test(k))) return `{${keys.length} keys}`;
     const parts = Object.entries(value as Record<string, unknown>).map(([k, v]) =>
       v !== null && typeof v === "object" ? k + shape(v, depth - 1) : k,
     );
