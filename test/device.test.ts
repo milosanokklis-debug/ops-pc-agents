@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { statSync, readFileSync } from "node:fs";
+import { statSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "../src/cli.ts";
 import { loadPrivateKey, publicKeyOf, hubSettings, DEFAULT_HUB_URL } from "../src/common/device.ts";
@@ -64,4 +64,23 @@ test("AC-3.4 device set stores the id and url; show prints them and the public k
   assert.match(text, /device id: dev-123/);
   assert.match(text, /hub: http:\/\/127\.0\.0\.1:9/);
   assert.equal(/public key: (\S+)/.exec(text)?.[1], await publicKeyOf(loadPrivateKey(t.env)!));
+});
+
+test("AC-3.2 --force never leaves the old keychain key shadowing a new file key", async () => {
+  const t = testEnv();
+  assert.equal(await main(["device", "init"], captureIo(t.env)), 0);
+  const before = loadPrivateKey(t.env);
+  const io = captureIo({ ...t.env, FAKE_SECRET_STORE_FAIL: "1" });
+  assert.notEqual(await main(["device", "init", "--force"], io), 0);
+  assert.match(io.errors.join("\n"), /secret-tool/);
+  assert.equal(loadPrivateKey(t.env), before);
+  assert.ok(!existsSync(join(t.env.OPS_PC_HOME!, "config", "secrets", "device-key")));
+});
+
+test("AC-3.4 device set refuses a missing --url value and plain http to a non-loopback host", async () => {
+  const t = testEnv();
+  assert.equal(await main(["device", "set", "dev-1", "--url"], captureIo(t.env)), 2);
+  assert.equal(await main(["device", "set", "dev-1", "--url", "http://hub.example.test"], captureIo(t.env)), 2);
+  assert.equal(hubSettings(t.env).deviceId, null);
+  assert.equal(await main(["device", "set", "dev-1", "--url", "https://hub.example.test"], captureIo(t.env)), 0);
 });
