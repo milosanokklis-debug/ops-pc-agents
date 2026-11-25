@@ -18,6 +18,8 @@ export interface FakeCanvas {
   mode: "signed-in" | "login" | "off-host";
   /** Cookie headers seen on GET /whoami. */
   cookies: string[];
+  /** GraphQL requests that reached the server: "[other-origin ]METHOD /path <operationNames|unparseable>". */
+  graphql: string[];
   data: FakeCanvasData;
   close(): Promise<void>;
 }
@@ -35,11 +37,28 @@ const WRITES = `
   try { new SharedWorker("/worker.js"); } catch {}
   const f = document.createElement("iframe"); f.src = "/form-frame"; document.body.appendChild(f);`;
 
+// One request per AC-5.8 case. Names starting with Ok must reach the server; Bad ones must not.
+const GRAPHQL_CALLS = `
+  const gql = (body, url = "/api/graphql", headers = { "content-type": "application/json" }) =>
+    fetch(url, { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) }).catch(() => {});
+  gql({ operationName: "OkSingle", query: "query OkSingle { allCourses { _id name } }" });
+  gql([{ operationName: "OkBatchA", query: "query OkBatchA { a }" }, { operationName: "OkBatchB", query: "fragment F on X { y } query OkBatchB { b { ...F } }" }]);
+  gql({ operationName: "OkShorthand", query: '# mutation\\n{ search(q: "mutation { x }") { id } }' });
+  gql({ operationName: "BadMutation", query: "mutation BadMutation { del }" });
+  gql({ operationName: "BadSub", query: "subscription BadSub { s }" });
+  gql({ operationName: "BadMixed", query: "query BadMixed { a } mutation Hidden { b }" });
+  gql([{ operationName: "BadBatchQ", query: "query BadBatchQ { a }" }, { operationName: "BadBatchM", query: "mutation BadBatchM { b }" }]);
+  gql({ operationName: "BadNoText", extensions: { persistedQuery: { version: 1, sha256Hash: "abc" } } });
+  gql("not json {");
+  gql({ operationName: "BadPath", query: "query BadPath { a }" }, "/api/graphql2");
+  gql({ operationName: "BadOrigin", query: "query BadOrigin { a }" }, location.origin.replace("127.0.0.1", "localhost") + "/api/graphql", { "content-type": "text/plain" });
+  fetch("/api/graphql?operationName=BadGet&query=" + encodeURIComponent("mutation BadGet { b }")).catch(() => {});`;
+
 const page = (script: string) =>
   `<!doctype html><html><head><title>Fake Canvas</title></head><body><div id=app>loading</div><script>${script}</script></body></html>`;
 
 export async function startFakeCanvas(data: FakeCanvasData = { cards: [], groups: {} }): Promise<FakeCanvas> {
-  const fc: FakeCanvas = { url: "", requests: [], mode: "signed-in", cookies: [], data, close: async () => {} };
+  const fc: FakeCanvas = { url: "", requests: [], mode: "signed-in", cookies: [], graphql: [], data, close: async () => {} };
   const server: Server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
     fc.requests.push(`${req.method} ${url.pathname}${url.search}`);
@@ -71,6 +90,23 @@ export async function startFakeCanvas(data: FakeCanvasData = { cards: [], groups
       res.writeHead(302, { location: to });
       return res.end();
     }
+    if (p.startsWith("/api/graphql") || p === "/api/v1/graphql") {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const other = !String(req.headers.host ?? "").startsWith("127.0.0.1") ? "other-origin " : "";
+        let names = "unparseable";
+        try {
+          const raw = req.method === "GET" ? { operationName: url.searchParams.get("operationName") } : JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          names = (Array.isArray(raw) ? raw : [raw]).map((o: { operationName?: unknown }) => String(o?.operationName ?? "-")).join(",");
+        } catch {}
+        fc.graphql.push(`${other}${req.method} ${p} ${names}`);
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*" });
+        res.end(JSON.stringify({ data: { allCourses: [{ _id: "101", name: "Course A" }] } }));
+      });
+      return;
+    }
+    if (p === "/graphql-page") return html(page(GRAPHQL_CALLS));
     if (req.method !== "GET" && req.method !== "HEAD") { res.writeHead(200); return res.end("written"); }
     if (p === "/") return html(page(`fetch("/api/v1/dashboard/dashboard_cards").then(r => r.text()).then(() => { document.getElementById("app").textContent = "ok"; });${WRITES}`));
     if (p === "/api/v1/dashboard/dashboard_cards") return json(fc.data.cards);

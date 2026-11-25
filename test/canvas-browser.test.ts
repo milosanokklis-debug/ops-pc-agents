@@ -177,3 +177,23 @@ test("AC-5.7 cookies saved at sign-in reach the Canvas host on the reader's firs
   assert.match(fc.cookies[0] ?? "", /_normandy_session=fake-session-1/);
   assert.match(fc.cookies[0] ?? "", /log_session_id=fake-log/);
 });
+
+test("AC-5.8 read-only GraphQL queries reach Canvas and are logged by name; every other GraphQL case is aborted", async () => {
+  fc.mode = "signed-in";
+  fc.graphql.length = 0;
+  const r = await reader();
+  await r.page.goto(fc.url + "/graphql-page");
+  await r.close();
+  assert.deepEqual([...fc.graphql].sort(), ["POST /api/graphql OkBatchA,OkBatchB", "POST /api/graphql OkShorthand", "POST /api/graphql OkSingle"]);
+  assert.deepEqual([...r.page.graphqlOps()].sort(), ["OkBatchA", "OkBatchB", "OkShorthand", "OkSingle"]);
+  const aborted = r.page.aborted().map((a) => `${a.method} ${a.path}`);
+  assert.equal(aborted.filter((a) => a === "POST /api/graphql").length, 7, aborted.join("\n"));
+  assert.ok(aborted.includes("POST /api/graphql2"), aborted.join("\n"));
+  assert.ok(aborted.includes("GET /api/graphql"), aborted.join("\n"));
+  const logged = JSON.stringify([r.page.aborted(), r.page.graphqlOps()]);
+  assert.ok(!/mutation|subscription|Bad|query /.test(logged), `query text or names of aborted ops logged: ${logged}`);
+  const got = r.page.json().find((j) => j.path === "/api/graphql" && j.operations?.includes("OkSingle"));
+  assert.ok(got, JSON.stringify(r.page.json().map((j) => [j.path, j.operations])));
+  assert.equal(got.method, "POST");
+  assert.deepEqual(got.body, { data: { allCourses: [{ _id: "101", name: "Course A" }] } });
+});
