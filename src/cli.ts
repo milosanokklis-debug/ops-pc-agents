@@ -13,7 +13,7 @@ const USAGE = `usage: ops-pc <agent> <command>
   email setup-client | login <label> | run [--print] | status
   scholarships run [--print] | status
   timers install [--print] | status
-  concierge ask [--conversation <id>] <text>`;
+  concierge ask [--print] [--conversation <id>] <text> | serve | status | setup-token`;
 
 export async function main(argv: string[], io: Io = processIo()): Promise<number> {
   if (argv.length === 0 || argv[0] === "help" || argv[0] === "--help") {

@@ -20,6 +20,7 @@ export const CONVERSATION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 export const ACCESS_ID = "access-client-id";
 export const ACCESS_SECRET = "access-client-secret";
 const MAX_TURNS = 40;
+export const MAX_TEXT = 8000;
 const MAX_ACTIONS = 5;
 const CONFIRM = new Set(["yes", "confirm"]);
 /** A held job older than this is dropped instead of run. */
@@ -140,16 +141,25 @@ interface Ctx {
   f: typeof fetch;
   store: Store;
   id: string;
+  /** Print-only: read the hub, change nothing (no hub writes, no local state, no systemd). */
+  print: boolean;
+}
+const PRINT = "print only: nothing sent";
+
+/** Starts the email feed now. Its service is Type=oneshot: --no-block returns at once instead of waiting for the run. */
+export function startEmailNow(env: Env): boolean {
+  return systemctl(env, ["start", "--no-block", "ops-pc-email.service"]).ok;
 }
 
 function listing(ctx: Ctx, tasks: { id: string; title: string; due_at?: string | null }[], blocks: string[] = []): string[] {
-  ctx.store.setState(AGENT, `list:${ctx.id}`, JSON.stringify(tasks.map((t) => ({ id: t.id, title: clean(t.title) }))));
+  if (!ctx.print) ctx.store.setState(AGENT, `list:${ctx.id}`, JSON.stringify(tasks.map((t) => ({ id: t.id, title: clean(t.title) }))));
   const lines = tasks.map((t, i) => `#${i + 1} ${clean(t.title)}${t.due_at ? ` (due ${when(clean(t.due_at, 40))})` : ""}`);
   return [...lines, ...blocks];
 }
 
 /** Queues a device write in the send outbox and delivers it now. */
 async function write(ctx: Ctx, method: string, path: string, body: unknown): Promise<{ ok: boolean; note: string }> {
+  if (ctx.print) return { ok: false, note: PRINT };
   const key = `concierge:${randomUUID()}`;
   ctx.store.queueSend(AGENT, key, method, path, body);
   const r = await deliverSends(ctx.store, AGENT, ctx.env, ctx.f);
@@ -226,6 +236,7 @@ async function run(ctx: Ctx, a: Action): Promise<string[]> {
       const qid = str(g.question_id, "question_id", 64);
       if (!CONVERSATION_ID.test(qid)) throw new Refused("question_id is not an id");
       const answer = str(g.answer, "answer", 2000);
+      if (ctx.print) return [`Answer to ${qid}: ${PRINT}.`];
       const p = person(ctx);
       if (!p) return [`Answer ${NOT_SET_UP}.`];
       await p.answerQuestion(qid, answer);
@@ -243,6 +254,7 @@ async function run(ctx: Ctx, a: Action): Promise<string[]> {
         idempotency_key: `concierge-${randomUUID()}`,
       };
       if (!/^[A-Za-z0-9._-]+$/.test(job.repo)) throw new Refused("repo must be a repo name");
+      if (ctx.print) return [`Job ${clean(job.title)}: ${PRINT}, not held.`];
       ctx.store.setState(AGENT, `hold:${ctx.id}`, JSON.stringify({ job, at: Date.now() }));
       // The owner sees the whole prompt before saying yes: the model wrote it and may have read injected hub text.
       return [`Job ready: ${clean(job.title)} (${job.repo}, ${clean(job.path)}). Prompt:`, ...job.prompt.split("\n").map((l) => `> ${clean(l, 8000)}`), `Reply "yes" or "confirm" within 30 minutes to start it.`];
@@ -256,9 +268,8 @@ async function run(ctx: Ctx, a: Action): Promise<string[]> {
       return [w.ok ? `Proposed: ${title} (you approve it on the website).` : `Proposal "${title}" ${w.note}`];
     }
     case "run_email_now": {
-      // The email service is Type=oneshot: --no-block returns at once instead of waiting for the run.
-      const r = systemctl(ctx.env, ["start", "--no-block", "ops-pc-email.service"]);
-      return [r.ok ? "Started the email check; new tasks show up in a few minutes." : "Could not start the email check (systemctl --user start failed)."];
+      if (ctx.print) return [`Email check: ${PRINT}.`];
+      return [startEmailNow(ctx.env) ? "Started the email check; new tasks show up in a few minutes." : "Could not start the email check (systemctl --user start failed)."];
     }
     default:
       throw new Refused("that action is not allowed");
@@ -266,15 +277,17 @@ async function run(ctx: Ctx, a: Action): Promise<string[]> {
 }
 
 /** Answers one owner message. Throws on a bad conversation id or a model failure. */
-export async function answer(env: Env, conversationId: string, text: string, f: typeof fetch = fetch): Promise<Turnout> {
+export async function answer(env: Env, conversationId: string, text: string, f: typeof fetch = fetch, opts: { print?: boolean } = {}): Promise<Turnout> {
   if (!CONVERSATION_ID.test(conversationId)) throw new Error("conversation id must be 1 to 64 letters, digits, - or _");
   const store = openStore(paths(env).dbFile);
   try {
-    const ctx: Ctx = { env, f, store, id: conversationId };
+    const print = !!opts.print;
+    const ctx: Ctx = { env, f, store, id: conversationId, print };
     const history = localHistory(store);
     const at = () => new Date().toISOString();
-    const raw = store.getState(AGENT, `hold:${conversationId}`);
-    store.setState(AGENT, `hold:${conversationId}`, null);
+    // Print-only ignores and keeps any held job.
+    const raw = print ? null : store.getState(AGENT, `hold:${conversationId}`);
+    if (raw) store.setState(AGENT, `hold:${conversationId}`, null);
     const held = raw ? (JSON.parse(raw) as { job: JobInput; at: number }) : null;
 
     let reply: string;
@@ -288,7 +301,7 @@ export async function answer(env: Env, conversationId: string, text: string, f: 
       for (const a of m.actions) lines.push(...(await attempt(a.name, () => run(ctx, a))).split("\n"));
       reply = lines.join("\n");
     }
-    history.append(conversationId, [{ role: "owner", text, at: at() }, { role: "concierge", text: reply, at: at() }]);
+    if (!print) history.append(conversationId, [{ role: "owner", text, at: at() }, { role: "concierge", text: reply, at: at() }]);
     return { reply };
   } finally {
     store.close();
