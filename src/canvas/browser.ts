@@ -67,10 +67,8 @@ export async function openReader(o: ReaderOptions): Promise<Reader> {
   const collected: CollectedJson[] = [];
   const aborted: AbortedRequest[] = [];
   const reads = new Set<Promise<void>>();
-  const pathOf = (u: string) => {
-    const x = new URL(u);
-    return x.pathname + x.search;
-  };
+  // Aborted writes are logged by path only: a query string can carry tokens.
+  const pathOf = (u: string) => new URL(u).pathname;
 
   // Read only: anything but GET/HEAD is aborted before it leaves the browser. Sign-in state is
   // judged from where GETs land (redirects) and the page's form, so no write is ever needed.
@@ -80,6 +78,11 @@ export async function openReader(o: ReaderOptions): Promise<Reader> {
     if (m === "GET" || m === "HEAD") return route.continue();
     aborted.push({ method: m, path: pathOf(req.url()) });
     return route.abort("blockedbyclient");
+  });
+  // WebSockets are not seen by route(): refuse every one before it connects.
+  await ctx.routeWebSocket(/.*/, (ws) => {
+    aborted.push({ method: "WEBSOCKET", path: pathOf(ws.url()) });
+    void ws.close();
   });
 
   const onResponse = (res: Response) => {
@@ -97,9 +100,12 @@ export async function openReader(o: ReaderOptions): Promise<Reader> {
   };
   ctx.on("response", onResponse);
 
-  const pw = ctx.pages()[0] ?? (await ctx.newPage());
+  // A tab restored from the profile may have loaded before the guards were set: close it, use a fresh one.
+  for (const p of ctx.pages()) await p.close();
+  const pw = await ctx.newPage();
   const page: ReadOnlyPage = {
     async goto(url) {
+      if (new URL(url).origin !== origin) throw new Error("the reader only opens Canvas pages");
       await pw.goto(url, { waitUntil: "load" });
       await pw.waitForLoadState("networkidle", { timeout: IDLE_MS }).catch(() => {});
       await Promise.allSettled([...reads]);
@@ -120,6 +126,9 @@ export function shape(value: unknown, depth = 8): string {
   }
   if (value !== null && typeof value === "object") {
     if (depth <= 0) return "{…}";
+    const keys = Object.keys(value);
+    // A map keyed by ids or names: its keys are data, so print only how many there are.
+    if (keys.length > 0 && keys.every((k) => /^\d+$/.test(k))) return `{${keys.length} id keys}`;
     const parts = Object.entries(value as Record<string, unknown>).map(([k, v]) =>
       v !== null && typeof v === "object" ? k + shape(v, depth - 1) : k,
     );
