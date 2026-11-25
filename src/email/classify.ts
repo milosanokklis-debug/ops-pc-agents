@@ -79,7 +79,8 @@ const isoOrNull = (v: unknown): string | null => {
 function eventOf(v: unknown): Verdict["event"] {
   if (!v || typeof v !== "object") return null;
   const start = isoOrNull((v as { start_at?: unknown }).start_at);
-  if (!start) return null;
+  // Mail is untrusted: an event more than a year out is not proposed (the owner still approves every proposal).
+  if (!start || Date.parse(start) > Date.now() + 366 * 86_400_000) return null;
   const end = isoOrNull((v as { end_at?: unknown }).end_at);
   return { start_at: start, end_at: end && end > start ? end : null };
 }

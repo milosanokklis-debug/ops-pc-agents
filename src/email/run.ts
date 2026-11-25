@@ -190,10 +190,13 @@ export function emailStatus(io: Io): number {
   try {
     const runs = store.lastRuns(AGENT);
     const pending = store.pending(AGENT);
+    // Calendar proposals from invites; their hub errors can echo mail text, so only the count is shown.
+    const proposals = store.pendingSends(AGENT).length;
     if (runs.length === 0) {
-      io.out(`email: no runs yet; pending ${pending.length}`);
+      io.out(`email: no runs yet; pending ${pending.length}; proposals pending ${proposals}`);
       return 0;
     }
+    io.out(`email proposals pending ${proposals}`);
     for (const r of runs) {
       const mine = pending.filter((p) => p.body.meta?.mailbox === r.scope).length;
       io.out(`email ${r.scope}  last run ${r.finished_at}  seen ${r.seen}  delivered ${r.delivered}  pending ${mine}${r.error ? `  error: ${r.error}` : ""}`);
