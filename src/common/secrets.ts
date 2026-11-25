@@ -45,6 +45,11 @@ export function secretStore(env: Env): SecretStore {
         const r = tool(["store", "--label", `ops-pc-agents ${account}`, "service", SERVICE, "account", account], value);
         if (!r.error && r.status === 0) return keychainLabel(account);
         if (m === "keychain") throw new Error("secret-tool store failed");
+        // A keychain entry would shadow a file written now (get reads the keychain first), so stop instead.
+        const old = tool(["lookup", "service", SERVICE, "account", account]);
+        if (!old.error && old.status === 0 && old.stdout.trim()) {
+          throw new Error(`secret-tool store failed and an older ${keychainLabel(account)} entry exists; unlock the keychain and retry`);
+        }
       }
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       chmodSync(dir, 0o700);

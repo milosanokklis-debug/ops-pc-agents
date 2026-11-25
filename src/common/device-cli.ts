@@ -20,7 +20,12 @@ export async function deviceCommand(args: string[], io: Io): Promise<number> {
       return 2;
     }
     const i = rest.indexOf("--url");
-    const s = setDevice(io.env, id, i >= 0 ? rest[i + 1] : undefined);
+    const url = i >= 0 ? rest[i + 1] : undefined;
+    if (i >= 0 && !validHubUrl(url)) {
+      io.err("--url needs an https URL (plain http only for 127.0.0.1 or localhost)");
+      return 2;
+    }
+    const s = setDevice(io.env, id, url);
     io.out(`device id: ${s.deviceId}`);
     io.out(`hub: ${s.url}`);
     return 0;
@@ -36,4 +41,14 @@ export async function deviceCommand(args: string[], io: Io): Promise<number> {
   }
   io.err("usage: ops-pc device init [--force] | set <id> [--url <hub url>] | show");
   return 2;
+}
+
+function validHubUrl(u: string | undefined): boolean {
+  if (!u) return false;
+  try {
+    const x = new URL(u);
+    return x.protocol === "https:" || (x.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(x.hostname));
+  } catch {
+    return false;
+  }
 }
