@@ -106,8 +106,8 @@ export async function openReader(o: ReaderOptions): Promise<Reader> {
     const u = new URL(req.url());
     const graphqlPath = u.origin === origin && u.pathname === "/api/graphql";
     if ((m === "GET" || m === "HEAD") && !graphqlPath) return route.continue();
-    if (m === "GET" || m === "HEAD" || m === "POST") {
-      const d = checkGraphqlRequest(origin, m, req.url(), req.postData());
+    if (m === "GET" || m === "POST") {
+      const d = checkGraphqlRequest(origin, m, req.url(), req.postData(), req.headers()["content-type"]);
       if (d.allow) {
         graphqlOps.push(...d.ops);
         opsOf.set(req, d.ops);
