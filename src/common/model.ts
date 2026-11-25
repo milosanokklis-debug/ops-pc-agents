@@ -13,7 +13,7 @@ export interface ModelCall<T> {
   prompt: string;
   /** JSON Schema for --json-schema. */
   schema: object;
-  /** Checks structured_output; throws on anything unexpected. Its message must hold no input text. */
+  /** Checks structured_output; throws on anything unexpected. Its message is dropped. */
   validate: (out: unknown) => T;
   model?: string;
 }
@@ -26,6 +26,7 @@ function subscriptionToken(env: Env): string | null {
     env: env as NodeJS.ProcessEnv,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
+    timeout: 5000,
   });
   return !r.error && r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null;
 }
@@ -33,7 +34,8 @@ function subscriptionToken(env: Env): string | null {
 function childEnv(env: Env): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(env)) {
-    if (v !== undefined && k !== "ANTHROPIC_API_KEY" && k !== "ANTHROPIC_AUTH_TOKEN") out[k] = v;
+    // No API keys, endpoints or other providers: the child uses the Claude subscription login only.
+    if (v !== undefined && !k.startsWith("ANTHROPIC_") && !k.startsWith("CLAUDE_CODE_USE_")) out[k] = v;
   }
   const token = subscriptionToken(env);
   if (token) out.CLAUDE_CODE_OAUTH_TOKEN = token;
@@ -77,12 +79,14 @@ export async function runModel<T>(call: ModelCall<T>, env: Env): Promise<T> {
   } catch {
     throw new ModelError(`${bin} -p printed no JSON result`);
   }
+  if (typeof parsed !== "object" || parsed === null) throw new ModelError(`${bin} -p printed no JSON result object`);
   if (parsed.is_error || parsed.structured_output === undefined) {
     throw new ModelError(`${bin} -p returned no structured output (${parsed.subtype ?? "unknown"})`);
   }
   try {
     return call.validate(parsed.structured_output);
-  } catch (e) {
-    throw new ModelError(`model output failed validation: ${(e as Error).message}`);
+  } catch {
+    // The validator's message may quote model output (and so mail or page text): never pass it on.
+    throw new ModelError("model output failed validation");
   }
 }
