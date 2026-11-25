@@ -100,7 +100,7 @@ test("AC-5.8 a body entry with any key besides query, operationName, variables a
 
 test("AC-5.8 a body that is not sent as application/json is aborted", () => {
   assert.equal(post({ query: "query Q { a }" }, G, "POST", "text/plain").allow, false);
-  assert.equal(post({ query: "query Q { a }" }, G, "POST", undefined).allow, false);
+  assert.equal(checkGraphqlRequest(O, "POST", G, JSON.stringify({ query: "query Q { a }" }), undefined).allow, false);
 });
 
 test("AC-5.8 a POST with a query string is aborted (the server could read a mutation from it)", () => {
