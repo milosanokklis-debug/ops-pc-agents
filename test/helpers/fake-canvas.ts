@@ -26,7 +26,10 @@ const WRITES = `
   fetch("/api/v1/conversations/1", { method: "DELETE" }).catch(() => {});
   if (navigator.serviceWorker) navigator.serviceWorker.register("/sw.js")
     .then(() => fetch("/sw-registered"), () => fetch("/sw-blocked"));
-  else fetch("/sw-blocked");`;
+  else fetch("/sw-blocked");
+  navigator.sendBeacon("/api/v1/beacon", "x");
+  try { const ws = new WebSocket(location.origin.replace("http", "ws") + "/ws"); ws.onopen = () => ws.send("write"); } catch {}
+  const f = document.createElement("iframe"); f.src = "/form-frame"; document.body.appendChild(f);`;
 
 const page = (script: string) =>
   `<!doctype html><html><head><title>Fake Canvas</title></head><body><div id=app>loading</div><script>${script}</script></body></html>`;
@@ -46,6 +49,10 @@ export async function startFakeCanvas(data: FakeCanvasData = { cards: [], groups
         <input name="pseudonym_session[unique_id]"><input type="password" name="pseudonym_session[password]">
         <button type="submit">Log In</button></form></body></html>`);
     }
+    if (p === "/form-frame") {
+      return html(`<!doctype html><html><body><form id=f action="/api/v1/form-post" method="post"><input name=a value=1></form>
+        <script>document.getElementById("f").submit();</script></body></html>`);
+    }
     if (p === "/sso") return html("<!doctype html><html><body><p>Single sign-on</p></body></html>");
     if (fc.mode !== "signed-in" && !p.startsWith("/sw")) {
       const to = fc.mode === "login" ? "/login/canvas" : fc.url.replace("127.0.0.1", "localhost") + "/sso";
@@ -62,6 +69,11 @@ export async function startFakeCanvas(data: FakeCanvasData = { cards: [], groups
     if (p === "/sw.js") { res.writeHead(200, { "content-type": "text/javascript" }); return res.end("self.addEventListener('fetch', () => {});"); }
     if (p === "/sw-registered" || p === "/sw-blocked") { res.writeHead(204); return res.end(); }
     res.writeHead(404); res.end();
+  });
+  // WebSocket upgrades are recorded and refused.
+  server.on("upgrade", (req, socket) => {
+    fc.requests.push(`UPGRADE ${req.url}`);
+    socket.destroy();
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   fc.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

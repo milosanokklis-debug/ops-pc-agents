@@ -28,10 +28,14 @@ test("AC-5.1 POST, PUT and DELETE never reach the server, are logged as aborted,
   await r.page.goto(fc.url + "/");
   await r.close();
   const writes = fc.requests.filter((x) => !x.startsWith("GET ") && !x.startsWith("HEAD "));
-  assert.deepEqual(writes, []);
+  assert.deepEqual(writes, [], "fetch writes, beacon, iframe form post and WebSocket must all be stopped");
+  assert.ok(fc.requests.includes("GET /form-frame"), "the iframe loaded, so its form post was attempted");
   assert.ok(fc.requests.includes("GET /api/v1/dashboard/dashboard_cards"), fc.requests.join("\n"));
-  const aborted = r.page.aborted().map((a) => `${a.method} ${a.path}`).sort();
-  assert.deepEqual(aborted, ["DELETE /api/v1/conversations/1", "POST /api/v1/page_views", "PUT /api/v1/users/self/settings"]);
+  const aborted = new Set(r.page.aborted().map((a) => `${a.method} ${a.path}`));
+  for (const a of ["DELETE /api/v1/conversations/1", "POST /api/v1/page_views", "PUT /api/v1/users/self/settings", "POST /api/v1/beacon", "POST /api/v1/form-post", "WEBSOCKET /ws"]) {
+    assert.ok(aborted.has(a), `${a} not logged: ${[...aborted].join(", ")}`);
+  }
+  for (const a of aborted) assert.ok(!a.includes("?"), `query string logged: ${a}`);
 });
 
 test("AC-5.2 the page handle has no way to click, type or submit", async () => {
@@ -60,6 +64,20 @@ test("AC-5.3 a redirect to /login or off the Canvas host is a sign-in page", asy
   await r.page.goto(fc.url + "/");
   assert.equal(isSignInPage(r.page.url(), fc.url, await r.page.hasSignInForm()), false);
   await r.close();
+});
+
+test("AC-5.3 probe on a sign-in page exits 1 with an error naming the page", async () => {
+  for (const [mode, where] of [["login", "/login/canvas"], ["off-host", "/sso"]] as const) {
+    fc.mode = mode;
+    const t = testEnv();
+    const io = captureIo({ ...t.env, OPS_PC_CANVAS_URL: fc.url, OPS_PC_BROWSER_CHANNEL: readerChannel() });
+    assert.equal(await main(["canvas", "probe"], io), 1, mode);
+    const err = io.errors.join("\n");
+    assert.match(err, /sign-in/);
+    assert.ok(err.includes(where), err);
+    assert.deepEqual(io.lines.filter((l) => l.startsWith("GET ")), [], "printed data from a sign-in page");
+  }
+  fc.mode = "signed-in";
 });
 
 test("AC-5.3 isSignInPage rules", () => {
@@ -96,12 +114,27 @@ test("AC-5.5 probe prints methods, paths and key names, never values", async () 
   assert.match(text, /GET \/api\/v1\/courses\/101\/assignment_groups/);
   for (const key of ["shortName", "assignments", "html_url", "workflow_state"]) assert.ok(text.includes(key), key);
   for (const value of ["Course A", "Worksheet 1", "unsubmitted", "2026-12-01"]) assert.ok(!text.includes(value), value);
+  assert.ok(!text.includes("?"), "query strings printed");
+});
+
+test("AC-5.5 probe ignores a course id that is not a number", async () => {
+  fc.mode = "signed-in";
+  const saved = fc.data.cards;
+  fc.data.cards = [{ id: "../../users/self", shortName: "X" }];
+  fc.requests.length = 0;
+  const t = testEnv();
+  const io = captureIo({ ...t.env, OPS_PC_CANVAS_URL: fc.url, OPS_PC_BROWSER_CHANNEL: readerChannel() });
+  await main(["canvas", "probe"], io);
+  fc.data.cards = saved;
+  assert.deepEqual(fc.requests.filter((x) => x.includes("users/self")), []);
 });
 
 test("AC-5.5 shape keeps keys and drops values", () => {
   const s = shape([{ a: 1, b: { c: "secret" }, d: [{ e: "x" }] }]);
   for (const k of ["a", "b", "c", "d", "e"]) assert.ok(s.includes(k), k);
   assert.ok(!s.includes("secret") && !s.includes('"x"'), s);
+  const byId = shape({ "12345": { a: 1 }, "67890": { a: 2 } });
+  assert.ok(!byId.includes("12345"), "id-keyed map keys printed: " + byId);
 });
 
 test("AC-5.6 service workers are blocked", async () => {
