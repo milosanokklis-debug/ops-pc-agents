@@ -22,10 +22,11 @@ const printable = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " "
 const cursorKey = (label: string) => `cursor:${label}`;
 export const knownKey = (label: string, thread: string) => `known:${label}:${thread}`;
 
-/** What a known thread keeps: when its task was created and whether it is still open. */
+/** What a known thread keeps: its task, when it was created, and whether it is still open. */
 export interface Known {
   created_at: string;
   open: boolean;
+  task: TaskInput;
 }
 
 function lookbackDays(env: Env): number {
@@ -58,6 +59,8 @@ export function toTask(m: Mailbox, t: GmailThread, v: Verdict): TaskInput {
 interface MailboxResult {
   seen: number;
   kept: { task: TaskInput; verdict: Verdict }[];
+  /** Open tasks the owner has replied to since they were created, now with status done. */
+  replied: TaskInput[];
 }
 
 /** Reads one mailbox. Writes nothing; the caller commits the result. */
@@ -72,11 +75,19 @@ async function readMailbox(m: Mailbox, store: Store, io: Io, since: number): Pro
     if (t) threads.push(t);
   }
   const verdicts = await classify(threads, io.env);
+  // Reply detection: an open task whose thread has a message this mailbox sent after the task was created.
+  const replied: TaskInput[] = [];
+  for (const [, value] of store.listState(AGENT, knownKey(m.label, ""))) {
+    const k = JSON.parse(value) as Known;
+    if (!k.open) continue;
+    const t = await gmail.getThread(k.task.source_id);
+    if (t?.messages.some((x) => x.sent && x.at > Date.parse(k.created_at))) replied.push({ ...k.task, status: "done" });
+  }
   const kept = threads
     .map((t) => ({ t, v: verdicts.get(t.id)! }))
     .filter(({ v }) => v.class !== "ignore")
     .map(({ t, v }) => ({ task: toTask(m, t, v), verdict: v }));
-  return { seen: ids.length, kept };
+  return { seen: ids.length, kept, replied };
 }
 
 /**
@@ -117,13 +128,20 @@ export async function emailRun(args: string[], io: Io): Promise<number> {
         for (const { task, verdict } of r.kept) {
           io.out(`${m.label}  ${verdict.class.padEnd(10)} ${verdict.important ? "important    " : "not important"}  ${task.due_at ?? "no due date"}  ${printable(task.title)}  (${task.source_id})`);
         }
-        io.out(`${m.label}: threads ${r.seen}, kept ${r.kept.length}`);
+        for (const task of r.replied) io.out(`${m.label}  replied    done           ${printable(task.title)}  (${task.source_id})`);
+        io.out(`${m.label}: threads ${r.seen}, kept ${r.kept.length}, replied ${r.replied.length}`);
         continue;
       }
       const created = started.toISOString();
       for (const { task } of r.kept) {
         store.queue(AGENT, task);
-        store.setState(AGENT, knownKey(m.label, task.source_id), JSON.stringify({ created_at: created, open: true } satisfies Known));
+        store.setState(AGENT, knownKey(m.label, task.source_id), JSON.stringify({ created_at: created, open: true, task } satisfies Known));
+      }
+      for (const task of r.replied) {
+        // Queued once with status done; the thread is not checked again.
+        store.queue(AGENT, task);
+        const k = JSON.parse(store.getState(AGENT, knownKey(m.label, task.source_id))!) as Known;
+        store.setState(AGENT, knownKey(m.label, task.source_id), JSON.stringify({ ...k, open: false, task } satisfies Known));
       }
       store.setState(AGENT, cursorKey(m.label), String(startedS - OVERLAP_S));
       // The tasks are in the outbox now; a delivery that throws leaves them for the next run.
@@ -131,7 +149,7 @@ export async function emailRun(args: string[], io: Io): Promise<number> {
       // Hub error details can echo a task's fields: keep only the part before the first colon.
       const error = d.error ? `delivery stopped: ${d.error.split(":")[0]}` : null;
       store.recordRun({ agent: AGENT, scope: m.label, started_at: created, finished_at: new Date().toISOString(), seen: r.seen, delivered: d.delivered, error });
-      io.out(`${m.label}: threads ${r.seen}, kept ${r.kept.length}; delivered ${d.delivered}, pending ${d.pending}`);
+      io.out(`${m.label}: threads ${r.seen}, kept ${r.kept.length}, replied ${r.replied.length}; delivered ${d.delivered}, pending ${d.pending}`);
       if (error) {
         failed = true;
         io.err(`${m.label}: ${error}; ${d.pending} pending for the next run`);
@@ -147,12 +165,14 @@ export function emailStatus(io: Io): number {
   const store = openStore(paths(io.env).dbFile);
   try {
     const runs = store.lastRuns(AGENT);
+    const pending = store.pending(AGENT);
     if (runs.length === 0) {
-      io.out(`email: no runs yet; pending ${store.pending(AGENT).length}`);
+      io.out(`email: no runs yet; pending ${pending.length}`);
       return 0;
     }
     for (const r of runs) {
-      io.out(`email ${r.scope}  last run ${r.finished_at}  seen ${r.seen}  delivered ${r.delivered}  pending ${r.pending}${r.error ? `  error: ${r.error}` : ""}`);
+      const mine = pending.filter((p) => p.body.meta?.mailbox === r.scope).length;
+      io.out(`email ${r.scope}  last run ${r.finished_at}  seen ${r.seen}  delivered ${r.delivered}  pending ${mine}${r.error ? `  error: ${r.error}` : ""}`);
     }
     return 0;
   } finally {

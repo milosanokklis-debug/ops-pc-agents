@@ -41,6 +41,8 @@ export interface Store {
   lastRuns(agent: string): LastRun[];
   getState(agent: string, key: string): string | null;
   setState(agent: string, key: string, value: string | null): void;
+  /** State entries whose key starts with the prefix, as [key, value], by key. */
+  listState(agent: string, prefix: string): [string, string][];
   close(): void;
 }
 
@@ -112,6 +114,12 @@ export function openStore(dbFile: string): Store {
     setState(agent, key, value) {
       if (value === null) db.prepare("DELETE FROM state WHERE agent=? AND key=?").run(agent, key);
       else db.prepare("INSERT INTO state (agent, key, value) VALUES (?, ?, ?) ON CONFLICT (agent, key) DO UPDATE SET value=excluded.value").run(agent, key, value);
+    },
+    listState(agent, prefix) {
+      const rows = db
+        .prepare("SELECT key, value FROM state WHERE agent=? AND substr(key, 1, ?)=? ORDER BY key")
+        .all(agent, prefix.length, prefix) as { key: string; value: string }[];
+      return rows.map((r) => [r.key, r.value]);
     },
     close() {
       db.close();
