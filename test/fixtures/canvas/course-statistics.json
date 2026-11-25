@@ -1,0 +1,6 @@
+{"data":{"legacyNode":{"_id":"1","enrollments":[
+  {"course":{"_id":"101","name":"Course A","submissionStatistics":{"submissionsDueCount":1,"missingSubmissionsCount":0,"submissionsSubmittedCount":2},"assignmentsConnection":{"nodes":[]}}},
+  {"course":{"_id":"102","name":"Course B","submissionStatistics":{"submissionsDueCount":0,"missingSubmissionsCount":0,"submissionsSubmittedCount":0},"assignmentsConnection":{"nodes":[]}}},
+  {"course":{"_id":"101","name":"Course A","submissionStatistics":{"submissionsDueCount":1,"missingSubmissionsCount":0,"submissionsSubmittedCount":2},"assignmentsConnection":{"nodes":[]}}},
+  {"course":{"_id":"x9","name":"Not A Course","submissionStatistics":{},"assignmentsConnection":{"nodes":[]}}}
+]}}}

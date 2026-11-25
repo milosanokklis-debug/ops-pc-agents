@@ -1,0 +1,12 @@
+[{"id":1,"name":"Homework","position":1,"group_weight":0,"assignments":[
+  {"id":2001,"course_id":101,"name":"Worksheet 1","due_at":"2026-10-31T23:59:00-04:00","html_url":"https://canvas.example.test/courses/101/assignments/2001","points_possible":10,"submission_types":["online_upload"],"workflow_state":"published","published":true},
+  {"id":2002,"course_id":101,"name":"Essay Draft","due_at":"2026-11-02T23:59:00-05:00","html_url":"https://canvas.example.test/courses/101/assignments/2002","points_possible":25,"submission_types":["online_text_entry"],"workflow_state":"published","published":true},
+  {"id":2003,"course_id":101,"name":"Quiz 1","due_at":null,"html_url":"https://canvas.example.test/courses/101/assignments/2003","points_possible":5,"submission_types":["online_quiz"],"workflow_state":"published","published":true},
+  {"id":2004,"course_id":101,"name":"Hidden Draft","due_at":null,"html_url":"https://canvas.example.test/courses/101/assignments/2004","points_possible":0,"submission_types":["none"],"workflow_state":"unpublished","published":false}
+]},
+{"id":2,"name":"Reading","position":2,"group_weight":0,"assignments":[
+  {"id":2005,"course_id":101,"name":"Reading Notes","due_at":"2026-12-01T04:59:00Z","html_url":"https://canvas.example.test/courses/101/assignments/2005","points_possible":3,"submission_types":["online_upload"],"workflow_state":"published","published":true},
+  {"id":2006,"course_id":101,"name":"Odd Link","due_at":null,"html_url":"https://canvas.example.test/courses/101/discussion_topics/9","points_possible":1,"submission_types":["discussion_topic"],"workflow_state":"published","published":true},
+  {"id":2007,"course_id":101,"name":"No Submission Info","due_at":null,"html_url":"https://canvas.example.test/courses/101/assignments/2007","points_possible":2,"submission_types":["online_upload"],"workflow_state":"published","published":true},
+  {"id":2008,"course_id":101,"name":"Peer Check","due_at":null,"html_url":"https://canvas.example.test/courses/101/assignments/2008","points_possible":4,"submission_types":["online_upload"],"workflow_state":"published","published":true}
+]}]
