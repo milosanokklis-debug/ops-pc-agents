@@ -8,6 +8,8 @@ export interface FakeCanvasData {
   cards: unknown[];
   /** assignment_groups responses by course id */
   groups: Record<string, unknown[]>;
+  /** students/submissions responses by course id; when set, the assignment list loads them too. */
+  submissions?: Record<string, unknown[]>;
 }
 
 export interface FakeCanvas {
@@ -124,7 +126,9 @@ export async function startFakeCanvas(data: FakeCanvasData = { cards: [], groups
     if (p === "/") return html(page(`fetch("/api/v1/dashboard/dashboard_cards").then(r => r.text()).then(() => { document.getElementById("app").textContent = "ok"; });${WRITES}`));
     if (p === "/api/v1/dashboard/dashboard_cards") return json(fc.data.cards);
     let m = /^\/courses\/(\d+)\/assignments$/.exec(p);
-    if (m) return html(page(`fetch("/api/v1/courses/${m[1]}/assignment_groups?include[]=assignments&include[]=submission").then(r => r.text());${WRITES}`));
+    if (m) return html(page(`fetch("/api/v1/courses/${m[1]}/assignment_groups?include[]=assignments&include[]=submission").then(r => r.text());${fc.data.submissions ? `fetch("/api/v1/courses/${m[1]}/students/submissions?per_page=50").then(r => r.text());` : ""}${WRITES}`));
+    m = /^\/api\/v1\/courses\/(\d+)\/students\/submissions$/.exec(p);
+    if (m) return json(fc.data.submissions?.[m[1]] ?? []);
     m = /^\/api\/v1\/courses\/(\d+)\/assignment_groups$/.exec(p);
     if (m) return json(fc.data.groups[m[1]] ?? []);
     if (p === "/worker.js") {
