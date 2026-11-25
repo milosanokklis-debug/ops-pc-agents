@@ -123,7 +123,8 @@ export async function canvasRun(args: string[], io: Io): Promise<number> {
       const error = known ? (e as Error).message : `Canvas read failed (${(e as Error)?.name ?? "error"})`;
       io.err(error);
       if (store) {
-        reportFailure(store, error);
+        // The sign-in error names the page it landed on; the hub gets fixed text only.
+        reportFailure(store, e instanceof SignInError ? "sign-in page: Canvas is signed out; run ops-pc canvas login" : error);
         const d = await deliver(store, AGENT, io.env).catch(() => null);
         store.recordRun({ agent: AGENT, scope: AGENT, started_at: started, finished_at: new Date().toISOString(), seen: 0, delivered: d?.delivered ?? 0, error });
       }

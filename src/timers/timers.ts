@@ -26,6 +26,9 @@ export function unitDir(env: Env): string {
   return join(env.XDG_CONFIG_HOME || join(env.HOME || ".", ".config"), "systemd", "user");
 }
 
+/** systemd reads % as a specifier: write it as %%. */
+const lit = (s: string) => s.replace(/%/g, "%%");
+
 export function units(env: Env): Unit[] {
   const tz = env.OPS_PC_TZ ? ` ${env.OPS_PC_TZ}` : "";
   const out: Unit[] = [];
@@ -38,10 +41,10 @@ export function units(env: Env): Unit[] {
         "",
         "[Service]",
         "Type=oneshot",
-        `WorkingDirectory=${REPO}`,
+        `WorkingDirectory=${lit(REPO)}`,
         // The user's PATH at install time, so node, claude and secret-tool are found.
-        ...(env.PATH ? [`Environment=PATH=${env.PATH}`] : []),
-        `ExecStart=${BIN} ${feed} run`,
+        ...(env.PATH ? [`Environment="PATH=${lit(env.PATH)}"`] : []),
+        `ExecStart=${/\s/.test(BIN) ? `"${lit(BIN)}"` : lit(BIN)} ${feed} run`,
         "",
       ].join("\n"),
     });

@@ -15,6 +15,15 @@ interface Incident {
   last_failed_at: string;
 }
 
+function readIncident(store: Store): Incident | null {
+  const raw = store.getState(AGENT, INCIDENT);
+  try {
+    return raw ? (JSON.parse(raw) as Incident) : null;
+  } catch {
+    return null;
+  }
+}
+
 function task(i: Incident, status: "open" | "done"): TaskInput {
   return {
     source: "canvas",
@@ -33,8 +42,7 @@ function task(i: Incident, status: "open" | "done"): TaskInput {
 
 /** Queues the open incident task for a failed run. `error` is this repo's fixed error text (no page content). */
 export function reportFailure(store: Store, error: string, at = new Date().toISOString()): void {
-  const raw = store.getState(AGENT, INCIDENT);
-  const prev = raw ? (JSON.parse(raw) as Incident) : null;
+  const prev = readIncident(store);
   const i: Incident = { since: prev?.since ?? at, runs_failed: (prev?.runs_failed ?? 0) + 1, last_error: error, last_failed_at: at };
   store.setState(AGENT, INCIDENT, JSON.stringify(i));
   store.queue(AGENT, task(i, "open"));
@@ -42,8 +50,8 @@ export function reportFailure(store: Store, error: string, at = new Date().toISO
 
 /** After a good read: queues the open incident as done and forgets it. No incident, nothing queued. */
 export function reportRecovered(store: Store): void {
-  const raw = store.getState(AGENT, INCIDENT);
-  if (!raw) return;
-  store.queue(AGENT, task(JSON.parse(raw) as Incident, "done"));
+  const i = readIncident(store);
+  if (!i) return;
+  store.queue(AGENT, task(i, "done"));
   store.setState(AGENT, INCIDENT, null);
 }
