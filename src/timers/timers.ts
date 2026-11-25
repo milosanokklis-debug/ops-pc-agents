@@ -68,7 +68,7 @@ export function units(env: Env): Unit[] {
   return out;
 }
 
-function systemctl(env: Env, args: string[]): { ok: boolean; out: string } {
+export function systemctl(env: Env, args: string[]): { ok: boolean; out: string } {
   const r = spawnSync("systemctl", ["--user", ...args], { env: env as NodeJS.ProcessEnv, encoding: "utf8" });
   return { ok: !r.error && r.status === 0, out: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim() };
 }
