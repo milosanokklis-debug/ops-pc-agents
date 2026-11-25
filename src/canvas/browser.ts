@@ -1,7 +1,8 @@
 // Drives Chrome read-only. The reader's page handle can only open pages and read what they loaded:
 // no click/fill/type/submit. Every non-GET request the page makes is aborted and logged.
 // Canvas data comes from the JSON the pages load themselves; the reader never issues its own requests.
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { isSignInPage } from "./signin.ts";
 import { dirname } from "node:path";
 import { chromium, type BrowserContext, type Response } from "playwright";
 
@@ -116,7 +117,13 @@ export async function openReader(o: ReaderOptions): Promise<Reader> {
   };
   ctx.on("response", onResponse);
 
-  if (o.sessionFile && existsSync(o.sessionFile)) await ctx.addCookies(JSON.parse(readFileSync(o.sessionFile, "utf8")));
+  if (o.sessionFile && existsSync(o.sessionFile)) {
+    try {
+      await ctx.addCookies(JSON.parse(readFileSync(o.sessionFile, "utf8")));
+    } catch {
+      // A damaged file is no session: the page then shows sign-in and the run says to run canvas login.
+    }
+  }
 
   // A tab restored from the profile may have loaded before the guards were set: open a fresh one, close the rest.
   const restored = ctx.pages();
@@ -141,7 +148,7 @@ export async function openReader(o: ReaderOptions): Promise<Reader> {
     async close() {
       // Keep the saved session current (Canvas may rotate its session cookie), but only after a signed-in read.
       try {
-        if (o.sessionFile && new URL(pw.url()).origin === origin && !/^\/login(\/|$)/.test(new URL(pw.url()).pathname)) {
+        if (o.sessionFile && !isSignInPage(pw.url(), o.canvasUrl, (await pw.locator(SIGN_IN_FORM).count()) > 0)) {
           await saveSession(ctx, o.canvasUrl, o.sessionFile);
         }
       } finally {
@@ -176,7 +183,10 @@ export async function saveSession(ctx: BrowserContext, canvasUrl: string, file: 
   const cookies = (await ctx.cookies()).filter((c) => c.domain.replace(/^\./, "") === host);
   if (cookies.length === 0) return 0;
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  writeFileSync(file, JSON.stringify(cookies), { mode: 0o600 });
-  chmodSync(file, 0o600);
+  // New 0600 temp file, then rename: never a half-written file, never a moment with wider permissions.
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(cookies), { mode: 0o600, flag: "w" });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, file);
   return cookies.length;
 }
