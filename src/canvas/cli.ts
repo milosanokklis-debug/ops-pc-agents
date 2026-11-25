@@ -3,6 +3,7 @@ import type { Io } from "../common/io.ts";
 import { launchProfile, openReader, saveSession, shape, SIGN_IN_FORM, type CollectedJson, type ReadOnlyPage } from "./browser.ts";
 import { isSignInPage, SignInError } from "./signin.ts";
 import { canvasSettings } from "./settings.ts";
+import { canvasRun, canvasStatus } from "./run.ts";
 
 export async function canvasCommand(args: string[], io: Io): Promise<number> {
   const [cmd] = args;
@@ -47,6 +48,8 @@ export async function canvasCommand(args: string[], io: Io): Promise<number> {
       await r.close();
     }
   }
+  if (cmd === "run") return canvasRun(args.slice(1), io);
+  if (cmd === "status") return canvasStatus(io);
   io.err("usage: ops-pc canvas login | probe | run [--print] | status");
   return 2;
 }

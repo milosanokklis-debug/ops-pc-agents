@@ -11,5 +11,7 @@ export function canvasSettings(env: Env) {
     /** Canvas session cookies (Chrome drops session cookies on close). Mode 0600, outside the repo. */
     sessionFile: join(paths(env).stateDir, "canvas-session.json"),
     channel: env.OPS_PC_BROWSER_CHANNEL || "chrome",
+    /** For due dates that carry no zone. */
+    timeZone: env.OPS_PC_TZ || Intl.DateTimeFormat().resolvedOptions().timeZone,
   };
 }
