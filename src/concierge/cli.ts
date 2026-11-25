@@ -58,7 +58,7 @@ function status(io: Io): number {
     const s = secretStore(env);
     io.out("history: local (the hub's conversation routes are not used yet; phone and website do not share it)");
     io.out(`conversations: ${conversations}`);
-    io.out(`sends pending: ${pending.length}${pending[0]?.last_error ? ` (last error: ${pending[0].last_error})` : ""}`);
+    io.out(`sends pending: ${pending.length}${pending[0]?.last_error ? ` (last error: ${pending[0].last_error.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").slice(0, 200)})` : ""}`);
     io.out(`access token: ${s.get(ACCESS_ID) && s.get(ACCESS_SECRET) ? "set" : "not set (`ops-pc concierge setup-token`)"}`);
     io.out(`access team: ${env.OPS_PC_ACCESS_TEAM || "not set (OPS_PC_ACCESS_TEAM)"}`);
     io.out(`access aud: ${env.OPS_PC_CONCIERGE_AUD || "not set (OPS_PC_CONCIERGE_AUD)"}`);
@@ -73,7 +73,7 @@ function status(io: Io): number {
 async function setupToken(io: Io): Promise<number> {
   const [id, secret] = (await io.stdin()).split("\n").map((l) => l.trim()).filter(Boolean);
   if (!id || !secret) {
-    io.err("usage: printf '%s\\n%s\\n' <client id> <client secret> | ops-pc concierge setup-token");
+    io.err("usage: give the client id and the client secret on two lines of stdin, e.g. read -r ID; read -rs SECRET; printf '%s\\n%s\\n' \"$ID\" \"$SECRET\" | ops-pc concierge setup-token");
     return 2;
   }
   const s = secretStore(io.env);

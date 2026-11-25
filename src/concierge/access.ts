@@ -23,6 +23,9 @@ export function accessConfig(env: Env): AccessConfig {
 }
 
 const KEYS_MAX_AGE_MS = 3_600_000;
+/** Keys not refreshed for this long are dropped, so a revoked key is not trusted through a long certs outage. */
+const KEYS_STALE_MS = 24 * 3_600_000;
+const CERTS_TIMEOUT_MS = 5000;
 /** An unknown kid refetches the keys (Cloudflare rotates them), at most this often. */
 const REFETCH_MIN_MS = 60_000;
 const SKEW_S = 60;
@@ -40,9 +43,11 @@ const decode = (part: string): Record<string, unknown> | null => {
 export function accessVerifier(cfg: AccessConfig, f: typeof fetch = fetch) {
   let keys = new Map<string, CryptoKey>();
   let fetchedAt = 0;
+  let triedAt = 0;
+  let inflight: Promise<void> | null = null;
 
   async function refresh(): Promise<void> {
-    const res = await f(cfg.certsUrl);
+    const res = await f(cfg.certsUrl, { signal: AbortSignal.timeout(CERTS_TIMEOUT_MS) });
     if (!res.ok) throw new Error(`certs ${res.status}`);
     const body = (await res.json()) as { keys?: (JsonWebKey & { kid?: string })[] };
     const next = new Map<string, CryptoKey>();
@@ -55,14 +60,17 @@ export function accessVerifier(cfg: AccessConfig, f: typeof fetch = fetch) {
   }
 
   async function keyFor(kid: string): Promise<CryptoKey | undefined> {
-    const age = Date.now() - fetchedAt;
-    if (age > KEYS_MAX_AGE_MS || (!keys.has(kid) && age > REFETCH_MIN_MS)) {
-      try {
-        await refresh();
-      } catch {
-        // Keep the keys we have; a token needing new keys is refused.
-      }
+    const now = Date.now();
+    // Attempts are throttled whether they succeed or not, and concurrent requests share one fetch.
+    const due = now - fetchedAt > KEYS_MAX_AGE_MS || !keys.has(kid);
+    if (due && now - triedAt > REFETCH_MIN_MS && !inflight) {
+      triedAt = now;
+      inflight = refresh()
+        .catch(() => {}) // keep the keys we have; a token needing new keys is refused
+        .finally(() => { inflight = null; });
     }
+    if (inflight) await inflight;
+    if (Date.now() - fetchedAt > KEYS_STALE_MS) keys = new Map();
     return keys.get(kid);
   }
 

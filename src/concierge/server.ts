@@ -69,6 +69,8 @@ export async function startServer(env: Env, f: typeof fetch = fetch, port = Numb
     } catch (e) {
       if (e instanceof BadRequest) return send(400, { error: "bad_request", detail: e.message });
       if (e instanceof ModelError) return send(502, { error: "model_failed" });
+      // The message only, never headers or the token.
+      process.stderr.write(`concierge: ${(e as Error).message}\n`);
       send(500, { error: "internal" });
     }
   });
