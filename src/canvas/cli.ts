@@ -1,6 +1,6 @@
 // `ops-pc canvas login|probe|run|status`
 import type { Io } from "../common/io.ts";
-import { launchProfile, openReader, shape, type ReadOnlyPage } from "./browser.ts";
+import { launchProfile, openReader, saveSession, shape, SIGN_IN_FORM, type ReadOnlyPage } from "./browser.ts";
 import { isSignInPage, SignInError } from "./signin.ts";
 import { canvasSettings } from "./settings.ts";
 
@@ -14,9 +14,18 @@ export async function canvasCommand(args: string[], io: Io): Promise<number> {
     const ctx = await launchProfile({ ...s, headless: false });
     const page = ctx.pages()[0] ?? (await ctx.newPage());
     await page.goto(s.canvasUrl);
-    await new Promise<void>((r) => ctx.on("close", () => r()));
-    io.out("Closed. Check it with: ops-pc canvas probe");
-    return 0;
+    // Chrome drops Canvas's session cookies when it closes, so save them while the owner is signed in.
+    let saved = 0;
+    const closed = new Promise<void>((r) => ctx.on("close", () => r()));
+    while (!(await Promise.race([closed.then(() => true), new Promise<false>((r) => setTimeout(() => r(false), 2000))]))) {
+      try {
+        if (!isSignInPage(page.url(), s.canvasUrl, (await page.locator(SIGN_IN_FORM).count()) > 0)) saved = await saveSession(ctx, s.canvasUrl, s.sessionFile);
+      } catch {
+        // the window is closing
+      }
+    }
+    io.out(saved ? `Closed. Canvas session saved (${s.sessionFile}). Check it with: ops-pc canvas probe` : "Closed without a Canvas session. Run ops-pc canvas login again and sign in.");
+    return saved ? 0 : 1;
   }
   if (cmd === "probe") {
     const r = await openReader({ ...s, headless: true });

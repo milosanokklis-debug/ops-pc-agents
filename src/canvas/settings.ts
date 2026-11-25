@@ -8,6 +8,8 @@ export function canvasSettings(env: Env) {
   return {
     canvasUrl: (env.OPS_PC_CANVAS_URL || DEFAULT_CANVAS_URL).replace(/\/+$/, ""),
     profileDir: env.OPS_PC_CANVAS_PROFILE || join(paths(env).stateDir, "chrome-canvas"),
+    /** Canvas session cookies (Chrome drops session cookies on close). Mode 0600, outside the repo. */
+    sessionFile: join(paths(env).stateDir, "canvas-session.json"),
     channel: env.OPS_PC_BROWSER_CHANNEL || "chrome",
   };
 }

@@ -1,6 +1,8 @@
 // Drives Chrome read-only. The reader's page handle can only open pages and read what they loaded:
 // no click/fill/type/submit. Every non-GET request the page makes is aborted and logged.
 // Canvas data comes from the JSON the pages load themselves; the reader never issues its own requests.
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { chromium, type BrowserContext, type Response } from "playwright";
 
 export interface CollectedJson {
@@ -42,7 +44,7 @@ export interface Reader {
   close(): Promise<void>;
 }
 
-const SIGN_IN_FORM = 'form#login_form, input[name="pseudonym_session[unique_id]"], input[type="password"]';
+export const SIGN_IN_FORM = 'form#login_form, input[name="pseudonym_session[unique_id]"], input[type="password"]';
 const IDLE_MS = 15_000;
 
 /** Launch options shared by the reader and `canvas login`: the dedicated persistent profile, real Chrome. */
@@ -67,6 +69,10 @@ export async function launchProfile(o: ReaderOptions): Promise<BrowserContext> {
     drop(Navigator.prototype, "serviceWorker");
     drop(globalThis, "Worker");
     drop(globalThis, "SharedWorker");
+    // Other channels route() cannot see.
+    drop(globalThis, "WebTransport");
+    drop(globalThis, "RTCPeerConnection");
+    drop(globalThis, "webkitRTCPeerConnection");
   });
   return ctx;
 }
@@ -110,6 +116,8 @@ export async function openReader(o: ReaderOptions): Promise<Reader> {
   };
   ctx.on("response", onResponse);
 
+  if (o.sessionFile && existsSync(o.sessionFile)) await ctx.addCookies(JSON.parse(readFileSync(o.sessionFile, "utf8")));
+
   // A tab restored from the profile may have loaded before the guards were set: open a fresh one, close the rest.
   const restored = ctx.pages();
   const pw = await ctx.newPage();
@@ -128,7 +136,19 @@ export async function openReader(o: ReaderOptions): Promise<Reader> {
     json: () => [...collected],
     aborted: () => [...aborted],
   };
-  return { page, close: () => ctx.close() };
+  return {
+    page,
+    async close() {
+      // Keep the saved session current (Canvas may rotate its session cookie), but only after a signed-in read.
+      try {
+        if (o.sessionFile && new URL(pw.url()).origin === origin && !/^\/login(\/|$)/.test(new URL(pw.url()).pathname)) {
+          await saveSession(ctx, o.canvasUrl, o.sessionFile);
+        }
+      } finally {
+        await ctx.close();
+      }
+    },
+  };
 }
 
 /** Key names of a JSON value, never its values: `[n]{a, b{c}, d[{e}]}`. */
@@ -152,5 +172,11 @@ export function shape(value: unknown, depth = 8): string {
 
 /** Saves the session cookies for the Canvas host to a 0600 file. */
 export async function saveSession(ctx: BrowserContext, canvasUrl: string, file: string): Promise<number> {
-  throw new Error("not implemented");
+  const host = new URL(canvasUrl).hostname;
+  const cookies = (await ctx.cookies()).filter((c) => c.domain.replace(/^\./, "") === host);
+  if (cookies.length === 0) return 0;
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  writeFileSync(file, JSON.stringify(cookies), { mode: 0o600 });
+  chmodSync(file, 0o600);
+  return cookies.length;
 }
