@@ -1,5 +1,6 @@
 // ops-pc command line. Commands are added per agent folder (canvas/, email/) and common/.
 import { processIo, type Io } from "./common/io.ts";
+import { deviceCommand } from "./common/device-cli.ts";
 
 const USAGE = `usage: ops-pc <agent> <command>
   device init [--force] | set <id> [--url <hub url>] | show
@@ -10,6 +11,13 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
   if (argv.length === 0 || argv[0] === "help" || argv[0] === "--help") {
     io.out(USAGE);
     return 0;
+  }
+  const [agent, ...rest] = argv;
+  try {
+    if (agent === "device") return await deviceCommand(rest, io);
+  } catch (e) {
+    io.err(`ops-pc ${agent}: ${(e as Error).message}`);
+    return 1;
   }
   io.err(USAGE);
   return 2;

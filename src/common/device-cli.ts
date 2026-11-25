@@ -1,0 +1,39 @@
+// `ops-pc device init|set|show`
+import type { Io } from "./io.ts";
+import { hubSettings, initDevice, keyLocation, loadPrivateKey, publicKeyOf, setDevice } from "./device.ts";
+
+export async function deviceCommand(args: string[], io: Io): Promise<number> {
+  const [cmd, ...rest] = args;
+  if (cmd === "init") {
+    const r = await initDevice(io.env, { force: rest.includes("--force") });
+    io.out(`public key: ${r.publicKey}`);
+    io.out(`lane: ${r.lane}`);
+    io.out(`name: ${r.name}`);
+    io.out(`private key stored in: ${r.stored}`);
+    io.out(`Register it: POST /v1/devices {"name": "${r.name}", "lane": "${r.lane}", "public_key": "<public key>"}, then run: ops-pc device set <device id>`);
+    return 0;
+  }
+  if (cmd === "set") {
+    const id = rest[0];
+    if (!id || id.startsWith("--")) {
+      io.err("usage: ops-pc device set <device id> [--url <hub url>]");
+      return 2;
+    }
+    const i = rest.indexOf("--url");
+    const s = setDevice(io.env, id, i >= 0 ? rest[i + 1] : undefined);
+    io.out(`device id: ${s.deviceId}`);
+    io.out(`hub: ${s.url}`);
+    return 0;
+  }
+  if (cmd === "show") {
+    const s = hubSettings(io.env);
+    const key = loadPrivateKey(io.env);
+    io.out(`device id: ${s.deviceId ?? "(not set: ops-pc device set <id>)"}`);
+    io.out(`hub: ${s.url}`);
+    io.out(key ? `public key: ${await publicKeyOf(key)}` : "public key: (none: ops-pc device init)");
+    if (key) io.out(`private key stored in: ${keyLocation(io.env)}`);
+    return 0;
+  }
+  io.err("usage: ops-pc device init [--force] | set <id> [--url <hub url>] | show");
+  return 2;
+}
