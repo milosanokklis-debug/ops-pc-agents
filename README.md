@@ -1,11 +1,15 @@
 # ops-pc-agents
 
-Feeds that run on the owner's PC and deliver tasks to the ops-hub. There are two:
+Agents that run on the owner's PC and talk to the ops-hub:
 
-- **canvas/** reads Canvas in a dedicated Chrome profile and makes one homework Task per assignment.
-- **email/** reads each signed-in Gmail mailbox and makes an email Task for each thread worth acting on.
+- **canvas/** reads Canvas in a dedicated Chrome profile and makes one homework Task per assignment. A failed or empty run becomes one important feed-health Task, closed by the next good run.
+- **email/** reads each signed-in Gmail mailbox and makes an email Task for each thread worth acting on. An invite also becomes a calendar proposal the owner approves on the website.
+- **scholarships/** is a weekly scout: one `claude -p` call with web search finds scholarships that fit `scholarships/criteria.md` and makes application Tasks.
+- **concierge/** answers the owner's messages (website, phone) through `claude -p` and runs allowlisted hub actions. It is served on loopback for the Cloudflare tunnel and requires an Access JWT.
+- **speech/** is one `speak(text)` with two engines: self-hosted Kokoro and ElevenLabs.
+- **timers/** writes systemd user timers so the feeds run unattended.
 
-Both share **common/**, which holds the outbox, device key, hub delivery, secrets and model runner. Later agents get their own folders next to these (`scholarships/`, `concierge/`, `speech/`). None of them is built yet.
+They share **common/**, which holds the outbox, device key, hub delivery, secrets and model runner.
 
 Requires Node 22.18 or newer, which runs the TypeScript sources directly. Run `npm install` once, then use `bin/ops-pc`.
 
@@ -26,6 +30,22 @@ Requires Node 22.18 or newer, which runs the TypeScript sources directly. Run `n
 | `ops-pc email run --print` | Reads each mailbox (Gmail GET only) and classifies new threads (`claude -p`). Prints the kept threads with class and importance. Changes no cursor or known-thread state and never calls the hub. |
 | `ops-pc email run` | As `--print`, then writes the outbox, moves each mailbox's cursor, marks replied tasks done and delivers. |
 | `ops-pc email status` | Reads the outbox and prints one line per mailbox: last run, seen, delivered, pending, error. Never calls the hub. |
+| `ops-pc scholarships run --print` | Runs the scout and prints the matches. Writes nothing and never calls the hub. Refuses while `scholarships/criteria.md` is still the template. |
+| `ops-pc scholarships run` | Runs the scout (`claude -p` with WebSearch and WebFetch only), dedupes links, queues new application Tasks and delivers. |
+| `ops-pc scholarships status` | Reads the outbox: last run, matches, pending. Never calls the hub. |
+| `ops-pc timers install --print` | Prints the systemd user units. Writes nothing. |
+| `ops-pc timers install` | Writes the units to `~/.config/systemd/user/` and enables the timers: Canvas 05:30, email 06:00 and 12:00, scout Mondays 07:00 (local time). |
+| `ops-pc timers status` | `systemctl --user list-timers` for the ops-pc timers. |
+| `ops-pc concierge ask [--conversation <id>] <text>` | One concierge turn without the server. Reads and writes the hub like the service does. |
+| `ops-pc concierge ask --print ...` | Same, but only reads the hub: no hub writes, no held job, no history, no email start. |
+| `ops-pc concierge serve` | Starts the service on `127.0.0.1:8788`. Refuses to start without `OPS_PC_ACCESS_TEAM` and `OPS_PC_CONCIERGE_AUD`. |
+| `ops-pc concierge status` | History mode, conversations, pending sends, whether the Access service token is set, Access settings. Never calls the hub. |
+| `ops-pc concierge setup-token` | Reads an Access service token (client id and secret, two lines on stdin) into the keychain. Never prints it. |
+| `ops-pc speech say --print <text>` | Prints the engine, URL and body it would send. Sends nothing. |
+| `ops-pc speech say <text>` | Speaks with the chosen engine and saves the audio to `~/.local/share/ops-pc-agents/speech/`. |
+| `ops-pc speech engine <kokoro\|elevenlabs>` | The one setting that picks the engine (`~/.config/ops-pc-agents/speech.json`). |
+| `ops-pc speech setup-key` | Reads the ElevenLabs API key from stdin into the keychain. Never prints it. |
+| `ops-pc speech status` | Engine, whether the key is set, and the last call. |
 
 Local state lives outside the repo. The outbox, run history, cursors, known threads, estimate cache, Chrome profile and Canvas session are in `~/.local/share/ops-pc-agents/`. Settings are in `~/.config/ops-pc-agents/`. `OPS_PC_HOME` moves both, which the tests use.
 
@@ -45,7 +65,32 @@ The Task fields follow the contract:
 - **Canvas:** source `canvas`; source_id `<course_id>:<assignment_id>`; kind `homework`; due_at in UTC; estimate_min from the model, or null.
 - **Email:** source `gmail`; source_id the thread id; kind `email`; url the Gmail thread link; meta `{sender, mailbox, class}`, plus `invite: true` for invites.
 
-Lane is `personal` for both.
+Lane is `personal` for all of them.
+
+Hub calls other than task upserts (calendar proposals, task progress) go through a second outbox, the send outbox, with the same delivery rules: a row is delivered only when the hub accepts it.
+
+## Concierge
+
+`POST /message {conversation_id, text}` returns `{reply}`. `POST /run/email` starts the email feed now (the website's button). Every request needs a valid `Cf-Access-Jwt-Assertion`: RS256, signed by the team's keys, with the app's aud, the team's issuer and a future exp. Anything else gets 401 before any work. A person's login and a service token both arrive as this JWT. The server binds 127.0.0.1 only; cloudflared reaches it (see [docs/tunnel.md](docs/tunnel.md)).
+
+Each turn is one `claude -p` call (Sonnet by default, never Haiku, no tools). The model picks actions from an allowlist; the code checks each action's arguments and runs it:
+
+| Action | Hub call |
+|---|---|
+| query_tasks (today, next, due, open) | `GET /d/v1/quick/<which>` or `GET /d/v1/tasks?status=open` |
+| query_calendar | `GET /d/v1/schedule?from&to` |
+| capture_task | `POST /d/v1/tasks/upsert` (source manual), through the send outbox |
+| mark_progress | `POST /d/v1/tasks/<id>/progress` for `#n` in the last list, through the send outbox |
+| propose_calendar_change | `POST /d/v1/proposals`, through the send outbox |
+| answer_question | `POST /v1/questions/<id>/answer` with the Access service token |
+| create_job | `POST /v1/jobs` with the Access service token, only after the owner replies exactly `yes` or `confirm` within 30 minutes; the reply shows the whole job prompt first |
+| run_email_now | `systemctl --user start --no-block ops-pc-email.service` |
+
+Task titles and other hub text are shown by the code, cleaned to one line, never taken from the model's text. Conversation history is kept locally (`concierge status` says so) until the hub serves its conversation routes.
+
+## Speech
+
+Kokoro: `POST <OPS_PC_KOKORO_URL>/v1/audio/speech {model: kokoro, input, voice: af_heart}`, the OpenAI-compatible route of Kokoro-FastAPI. ElevenLabs: `POST /v1/text-to-speech/<voice>` with the `xi-api-key` header from the keychain. Errors show only the HTTP status, never the key or the reply body.
 
 ## How Chrome is driven
 
@@ -103,6 +148,10 @@ How each feed uses the model:
 | `OPS_PC_OAUTH_REDIRECT`, `OPS_PC_OAUTH_TIMEOUT_SEC`, `OPS_PC_NO_BROWSER` | `http://localhost:8740/oauth2callback`, 300, unset (opens the browser with xdg-open) |
 | `OPS_PC_EMAIL_LOOKBACK_DAYS`, `OPS_PC_EMAIL_MAX_THREADS` | 7, 500 |
 | `OPS_PC_GOOGLE_AUTH_URL`, `OPS_PC_GOOGLE_TOKEN_URL`, `OPS_PC_GMAIL_URL` | Google's (https only; tests point them at loopback fakes) |
+| `OPS_PC_SCHOLARSHIP_CRITERIA` | `scholarships/criteria.md` |
+| `OPS_PC_ACCESS_TEAM`, `OPS_PC_CONCIERGE_AUD` | unset: `concierge serve` refuses to start |
+| `OPS_PC_CONCIERGE_PORT`, `OPS_PC_CONCIERGE_MODEL` | 8788, `sonnet` (any haiku model falls back to sonnet) |
+| `OPS_PC_KOKORO_URL`, `OPS_PC_ELEVENLABS_URL` | `http://127.0.0.1:8880`, `https://api.elevenlabs.io` |
 
 ## Owner steps (once)
 
@@ -110,7 +159,20 @@ How each feed uses the model:
 2. `ops-pc canvas login`, sign in to Canvas in the window, close it, then check with `ops-pc canvas probe`.
 3. `ops-pc email setup-client` and paste the planner's client id and secret. The redirect URI above must be on that client, and gmail.readonly on its consent screen.
 4. `ops-pc email login school` and `ops-pc email login personal`, signing in with each mailbox.
+5. Fill in `scholarships/criteria.md` and delete its TEMPLATE line. Until then the scout refuses to run.
+6. `ops-pc timers install`, then once `loginctl enable-linger $USER` so the timers run while logged out.
+7. The tunnel, the Access apps and the service tokens: follow [docs/tunnel.md](docs/tunnel.md).
+8. `ops-pc speech setup-key` with an ElevenLabs API key, if you want to trial the hosted voice.
+
+### Open owner blockers
+
+- `scholarships/criteria.md` is still the template.
+- No ElevenLabs key yet (`ops-pc speech setup-key`).
+- No Access service token for the concierge's person-only actions (`ops-pc concierge setup-token`). Until then, answer_question and create_job reply "not set up".
+- The `concierge.<domain>` and `tts.<domain>` hostnames and their Access apps are not set up (docs/tunnel.md).
+- `ops-pc timers install` and `loginctl enable-linger` have not been run on the PC.
+- The hub does not serve conversation routes yet, so history is per PC, not shared between phone and website (a later hub part).
 
 ## Tests
 
-`bash scripts/verify.sh` runs the typecheck and `node --test`; CI runs the same script. The tests use a fake Canvas (served pages, real Chromium), a fake hub that checks device signatures like the real one, a fake Google and Gmail, a stub `claude` and a fake `secret-tool`. All fixtures are made up by hand. No real Canvas or mail content is in the repo.
+`bash scripts/verify.sh` runs the typecheck and `node --test`; CI runs the same script. The tests use a fake Canvas (served pages, real Chromium), a fake hub that checks device signatures like the real one, a fake Google and Gmail, a stub `claude`, a fake `secret-tool`, fake Cloudflare Access keys (RS256 JWTs signed in the test), fake Kokoro and ElevenLabs servers and a fake `systemctl`. All fixtures are made up by hand. No real Canvas or mail content is in the repo.
