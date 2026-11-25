@@ -31,6 +31,9 @@ test("AC-4.1 the child gets headless JSON flags and the prompt on stdin; structu
   assert.deepEqual(JSON.parse(argv[argv.indexOf("--json-schema") + 1]), SCHEMA);
   assert.equal(argv[argv.indexOf("--tools") + 1], "");
   assert.ok(argv.includes("--model"));
+  for (const flag of ["--disable-slash-commands"]) assert.ok(argv.includes(flag), flag);
+  assert.equal(argv[argv.indexOf("--setting-sources") + 1], "user");
+  assert.equal(argv[argv.indexOf("--permission-mode") + 1], "dontAsk");
   assert.ok(!argv.some((a) => a.includes("PROMPT-MARKER")), "prompt in argv");
   assert.equal(readFileSync(join(dir, "stdin"), "utf8"), PROMPT);
 });
@@ -41,6 +44,14 @@ test("AC-4.2 API keys in the parent env never reach the child", async () => {
   const childEnv = readFileSync(join(dir, "env"), "utf8");
   assert.ok(!/^ANTHROPIC_API_KEY=/m.test(childEnv));
   assert.ok(!/^ANTHROPIC_AUTH_TOKEN=/m.test(childEnv));
+});
+
+test("AC-4.2 other provider and endpoint switches never reach the child", async () => {
+  const { dir, env } = setup();
+  await runModel({ prompt: PROMPT, schema: SCHEMA, validate }, { ...env, ANTHROPIC_BASE_URL: "http://x.test", CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CODE_USE_VERTEX: "1" });
+  const childEnv = readFileSync(join(dir, "env"), "utf8");
+  assert.ok(!/^ANTHROPIC_/m.test(childEnv), "ANTHROPIC_* in child env");
+  assert.ok(!/^CLAUDE_CODE_USE_/m.test(childEnv), "CLAUDE_CODE_USE_* in child env");
 });
 
 test("AC-4.3 the keychain subscription token goes to the child only", async () => {
@@ -60,9 +71,9 @@ test("AC-4.3 without a keychain token the child env has none set by us", async (
   assert.ok(!/^CLAUDE_CODE_OAUTH_TOKEN=/m.test(readFileSync(join(dir, "env"), "utf8")));
 });
 
-for (const [mode, reply] of [["exit", null], ["nonjson", null], ["is_error", null], ["ok", { n: "nope" }]] as const) {
+for (const [mode, reply] of [["exit", { n: 1 }], ["nonjson", { n: 1 }], ["null", { n: 1 }], ["is_error", { n: 1 }], ["ok", { n: "nope" }]] as const) {
   test(`AC-4.4 ${mode === "ok" ? "invalid output" : mode} throws a ModelError without the prompt`, async () => {
-    const { env } = setup(mode, reply ?? { n: 1 });
+    const { env } = setup(mode, reply);
     await assert.rejects(runModel({ prompt: PROMPT, schema: SCHEMA, validate }, env), (e: unknown) => {
       assert.ok(e instanceof ModelError, String(e));
       assert.ok(!(e as Error).message.includes("PROMPT-MARKER"), (e as Error).message);
@@ -70,3 +81,15 @@ for (const [mode, reply] of [["exit", null], ["nonjson", null], ["is_error", nul
     });
   });
 }
+
+test("AC-4.4 a validator that quotes its input does not leak it into the ModelError", async () => {
+  const { env } = setup("ok", { n: "PROMPT-MARKER echoed back" });
+  const quoting = (o: unknown) => {
+    throw new Error(`bad value ${JSON.stringify(o)} for ${PROMPT}`);
+  };
+  await assert.rejects(runModel({ prompt: PROMPT, schema: SCHEMA, validate: quoting }, env), (e: unknown) => {
+    assert.ok(e instanceof ModelError);
+    assert.ok(!(e as Error).message.includes("PROMPT-MARKER"), (e as Error).message);
+    return true;
+  });
+});
