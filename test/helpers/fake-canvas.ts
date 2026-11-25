@@ -18,7 +18,7 @@ export interface FakeCanvas {
   mode: "signed-in" | "login" | "off-host";
   /** Cookie headers seen on GET /whoami. */
   cookies: string[];
-  /** GraphQL requests that reached the server: "[other-origin ]METHOD /path <operationNames|unparseable>". */
+  /** GraphQL requests that reached the server: "[other-origin ]METHOD /path[?query] <operationNames|unparseable>". */
   graphql: string[];
   data: FakeCanvasData;
   close(): Promise<void>;
@@ -52,7 +52,12 @@ const GRAPHQL_CALLS = `
   gql("not json {");
   gql({ operationName: "BadPath", query: "query BadPath { a }" }, "/api/graphql2");
   gql({ operationName: "BadOrigin", query: "query BadOrigin { a }" }, location.origin.replace("127.0.0.1", "localhost") + "/api/graphql", { "content-type": "text/plain" });
-  fetch("/api/graphql?operationName=BadGet&query=" + encodeURIComponent("mutation BadGet { b }")).catch(() => {});`;
+  fetch("/api/graphql?operationName=BadGet&query=" + encodeURIComponent("mutation BadGet { b }")).catch(() => {});
+  gql({ operationName: "BadUrlQuery", query: "query BadUrlQuery { a }" }, "/api/graphql?query=" + encodeURIComponent("mutation { x }"), { "content-type": "text/plain" });
+  gql({ operationName: "BadUrlQueryJson", query: "query BadUrlQueryJson { a }" }, "/api/graphql?query=" + encodeURIComponent("mutation { x }"));
+  gql({ operationName: "BadPlain", query: "query BadPlain { a }" }, "/api/graphql", { "content-type": "text/plain" });
+  gql({ operationName: "BadExtraKey", query: "query BadExtraKey { a }", _json: [{ query: "mutation { x }" }] });
+  fetch("/api/graphql?query=" + encodeURIComponent("query { a }") + "&query=" + encodeURIComponent("mutation BadRepeat { x }")).catch(() => {});`;
 
 const page = (script: string) =>
   `<!doctype html><html><head><title>Fake Canvas</title></head><body><div id=app>loading</div><script>${script}</script></body></html>`;
@@ -100,7 +105,7 @@ export async function startFakeCanvas(data: FakeCanvasData = { cards: [], groups
           const raw = req.method === "GET" ? { operationName: url.searchParams.get("operationName") } : JSON.parse(Buffer.concat(chunks).toString("utf8"));
           names = (Array.isArray(raw) ? raw : [raw]).map((o: { operationName?: unknown }) => String(o?.operationName ?? "-")).join(",");
         } catch {}
-        fc.graphql.push(`${other}${req.method} ${p} ${names}`);
+        fc.graphql.push(`${other}${req.method} ${p}${req.method === "GET" ? "" : url.search} ${names}`);
         res.writeHead(200, { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*" });
         res.end(JSON.stringify({ data: { allCourses: [{ _id: "101", name: "Course A" }] } }));
       });

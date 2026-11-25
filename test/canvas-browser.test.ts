@@ -187,9 +187,9 @@ test("AC-5.8 read-only GraphQL queries reach Canvas and are logged by name; ever
   assert.deepEqual([...fc.graphql].sort(), ["POST /api/graphql OkBatchA,OkBatchB", "POST /api/graphql OkShorthand", "POST /api/graphql OkSingle"]);
   assert.deepEqual([...r.page.graphqlOps()].sort(), ["OkBatchA", "OkBatchB", "OkShorthand", "OkSingle"]);
   const aborted = r.page.aborted().map((a) => `${a.method} ${a.path}`);
-  assert.equal(aborted.filter((a) => a === "POST /api/graphql").length, 7, aborted.join("\n"));
+  assert.equal(aborted.filter((a) => a === "POST /api/graphql").length, 11, aborted.join("\n"));
   assert.ok(aborted.includes("POST /api/graphql2"), aborted.join("\n"));
-  assert.ok(aborted.includes("GET /api/graphql"), aborted.join("\n"));
+  assert.equal(aborted.filter((a) => a === "GET /api/graphql").length, 2, aborted.join("\n"));
   const logged = JSON.stringify([r.page.aborted(), r.page.graphqlOps()]);
   assert.ok(!/mutation|subscription|Bad|query /.test(logged), `query text or names of aborted ops logged: ${logged}`);
   const got = r.page.json().find((j) => j.path === "/api/graphql" && j.operations?.includes("OkSingle"));
