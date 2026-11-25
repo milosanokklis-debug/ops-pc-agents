@@ -2,6 +2,8 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { main } from "../src/cli.ts";
 import { loadPrivateKey, publicKeyOf, setDevice } from "../src/common/device.ts";
 import { openStore } from "../src/common/store.ts";
@@ -107,7 +109,8 @@ test("AC-9.1 no cursor: Gmail is asked for after:<now-7d>; then after:<cursor>; 
   assert.equal(r2.rc, 0, r2.err);
   const second = listQueries(c, "school").at(-1);
   const cur = afterOf(second ?? null);
-  assert.ok(cur >= t0 - 5 && cur <= Math.floor(Date.now() / 1000), `second query ${second}`);
+  // The cursor is the first run's start less a 60 s overlap (late-indexed mail is not lost).
+  assert.ok(cur >= t0 - 65 && cur <= Math.floor(Date.now() / 1000) - 55, `second query ${second}`);
 
   const d = await setup();
   assert.equal((await run({ ...d.env, OPS_PC_EMAIL_LOOKBACK_DAYS: "2" }, "run")).rc, 0);
@@ -236,4 +239,63 @@ test("AC-9.7 the Gmail client only issues GET requests", async () => {
   const src = readFileSync(new URL("../src/email/gmail.ts", import.meta.url), "utf8");
   assert.doesNotMatch(src, /method\s*:\s*["'`](POST|PUT|PATCH|DELETE)/i);
   assert.doesNotMatch(src, /\/(send|drafts|modify|trash|batchModify|batchDelete)\b/);
+});
+
+test("AC-9.1 more threads than the cap: the mailbox fails, its cursor stays, nothing from it is queued", async () => {
+  const c = await setup();
+  const r = await run({ ...c.env, OPS_PC_EMAIL_MAX_THREADS: "2" }, "run");
+  assert.notEqual(r.rc, 0);
+  assert.match(r.err, /school: .*more than 2 threads/);
+  assert.ok(![...c.hub.tasks.keys()].some((k) => k.startsWith("gmail|t-s")), "school tasks queued");
+  assert.ok(c.hub.tasks.has("gmail|t-p1"), "the other mailbox still ran");
+  assert.equal(db(c, (s) => s.getState("email", "cursor:school")), null);
+  assert.match(db(c, (s) => s.lastRuns("email")).find((x) => x.scope === "school")!.error ?? "", /more than 2 threads/);
+});
+
+test("AC-9.3 a failure keeps an existing cursor exactly", async () => {
+  const c = await setup();
+  assert.equal((await run(c.env, "run")).rc, 0);
+  const before = db(c, (s) => s.getState("email", "cursor:school"));
+  assert.ok(before);
+  c.g.gmail.school.push({ id: "t-s9", messages: [{ id: "m10", at: Date.now() + 1000, from: "x <x@example.test>", subject: "New" }] });
+  // No class for t-s9 in the reply: the school run fails.
+  assert.notEqual((await run(c.env, "run")).rc, 0);
+  assert.equal(db(c, (s) => s.getState("email", "cursor:school")), before);
+  c.g.revoked.add("1//RT-school");
+  const r = await run(c.env, "run");
+  assert.match(r.err, /school: sign in again: email login school/);
+  assert.equal(db(c, (s) => s.getState("email", "cursor:school")), before);
+});
+
+test("AC-9.6 a hub refusal that echoes the task keeps status and the run record clean", async () => {
+  const c = await setup();
+  // A hub that refuses every task with a detail echoing its title, like a validation error can.
+  const echo = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const ch of req) chunks.push(ch as Buffer);
+    let title = "";
+    try {
+      title = String(JSON.parse(Buffer.concat(chunks).toString("utf8")).title);
+    } catch {
+      // not a task
+    }
+    res.writeHead(422, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "invalid", detail: `title: ${title}` }));
+  });
+  await new Promise<void>((r) => echo.listen(0, "127.0.0.1", r));
+  closers.push(() => new Promise((r) => { echo.closeAllConnections(); echo.close(() => r()); }));
+  setDevice(c.t.env, "dev-1", `http://127.0.0.1:${(echo.address() as AddressInfo).port}`);
+  const r = await run(c.env, "run");
+  assert.notEqual(r.rc, 0);
+  const texts = [r.out, r.err, (await run(c.env, "status")).out, JSON.stringify(db(c, (s) => s.lastRuns("email")))].join("\n");
+  for (const s of LEAKS) assert.ok(!texts.includes(s), `leaked ${s}`);
+});
+
+test("AC-9.5 run --print strips control characters from mail text", async () => {
+  const c = await setup();
+  c.g.gmail.school[0].messages[0].subject = "Hi\u001b]0;pwned\u0007 there\u001b[2J";
+  const r = await run(c.env, "run", "--print");
+  assert.equal(r.rc, 0, r.err);
+  assert.doesNotMatch(r.out, /[\u0000-\u0008\u000b-\u001f\u007f]/);
+  assert.match(r.out, /Hi.*there/);
 });
