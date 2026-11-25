@@ -122,3 +122,24 @@ test("AC-2.4 an invite without an event start queues no proposal; its task is st
   assert.equal((await run(d.env, "run")).rc, 0);
   assert.equal(proposals(d).length, 0);
 });
+
+test("AC-2.2 the proposal key alone stops a repeat, even when the thread is read as new again", async () => {
+  const c = await setup();
+  assert.equal((await run(c.env, "run")).rc, 0);
+  const { openStore } = await import("../src/common/store.ts");
+  const s = openStore(join(c.env.OPS_PC_HOME!, "state", "state.db"));
+  for (const [k] of s.listState("email", "known:")) s.setState("email", k, null);
+  for (const [k] of s.listState("email", "cursor:")) s.setState("email", k, null);
+  s.close();
+  assert.equal((await run(c.env, "run")).rc, 0);
+  assert.equal(proposals(c).length, 1);
+});
+
+test("AC-2.5 email status counts proposals still pending, with no mail text", async () => {
+  const c = await setup();
+  c.hub.route = () => [422, { error: "bad_body", detail: "Club meeting Wednesday 10am" }];
+  await run(c.env, "run");
+  const r = await run(c.env, "status");
+  assert.match(r.out, /proposals pending 1/);
+  assert.doesNotMatch(r.out + r.err, /Club meeting/);
+});
