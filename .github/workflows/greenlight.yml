@@ -1,0 +1,32 @@
+# agent-kit:project-ci — installed by `agent-kit.sh ci`; edit templates/project-ci/ in the kit, not this copy.
+# Green light: `agent-kit.sh automerge <project>` makes both jobs (gitleaks, verify) required checks, so nothing
+# merges into main until they pass. Keep the job names: required checks match them exactly.
+name: greenlight
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  gitleaks:
+    name: gitleaks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan full history for secrets
+        run: |
+          base=https://github.com/gitleaks/gitleaks/releases/download/v8.30.1
+          curl -sSfLO "$base/gitleaks_8.30.1_linux_x64.tar.gz"
+          curl -sSfL "$base/gitleaks_8.30.1_checksums.txt" | grep "_linux_x64.tar.gz" | sha256sum -c -
+          tar xzf gitleaks_8.30.1_linux_x64.tar.gz gitleaks
+          ./gitleaks git --no-banner --redact -v .
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run scripts/verify.sh
+        run: bash scripts/verify.sh

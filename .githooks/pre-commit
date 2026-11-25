@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# agent-kit:project-ci — installed by `agent-kit.sh ci`; edit templates/project-ci/ in the kit, not this copy.
+# agent-kit: block commits that contain secrets. Bypass once (not recommended): git commit --no-verify
+set -euo pipefail
+command -v gitleaks >/dev/null 2>&1 || {
+  echo "pre-commit: gitleaks is not installed, so secrets can't be checked. Install it (brew install gitleaks, or the release binary from github.com/gitleaks/gitleaks); ./agent-kit.sh doctor --platform checks it" >&2
+  exit 1
+}
+gitleaks git --help >/dev/null 2>&1 || {
+  echo "pre-commit: your gitleaks ($(command -v gitleaks)) is too old (needs 8.19+). Upgrade it: brew upgrade gitleaks, or the latest release binary" >&2
+  exit 1
+}
+gitleaks git --staged --no-banner --redact . || {
+  echo "pre-commit: gitleaks found a secret in the staged changes. Remove it (and rotate it if it was real), then commit again." >&2
+  exit 1
+}
