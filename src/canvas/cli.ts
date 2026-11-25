@@ -1,6 +1,6 @@
 // `ops-pc canvas login|probe|run|status`
 import type { Io } from "../common/io.ts";
-import { launchProfile, openReader, saveSession, shape, SIGN_IN_FORM, type ReadOnlyPage } from "./browser.ts";
+import { launchProfile, openReader, saveSession, shape, SIGN_IN_FORM, type CollectedJson, type ReadOnlyPage } from "./browser.ts";
 import { isSignInPage, SignInError } from "./signin.ts";
 import { canvasSettings } from "./settings.ts";
 
@@ -32,8 +32,7 @@ export async function canvasCommand(args: string[], io: Io): Promise<number> {
     try {
       await r.page.goto(s.canvasUrl + "/");
       await checkSignedIn(r.page, s.canvasUrl);
-      const cards = r.page.json().find((j) => j.path.startsWith("/api/v1/dashboard/dashboard_cards"))?.body;
-      const first = Array.isArray(cards) ? String((cards[0] as { id?: unknown } | undefined)?.id ?? "") : "";
+      const first = firstCourseId(r.page.json());
       if (/^\d+$/.test(first)) await r.page.goto(`${s.canvasUrl}/courses/${first}/assignments`);
       for (const j of r.page.json()) io.out(`${j.method} ${j.path.split("?")[0]}${j.operations ? ` ${j.operations.join(",")}` : ""} ${j.status} ${shape(j.body)}`);
       for (const a of r.page.aborted()) io.out(`aborted ${a.method} ${a.path}`);
@@ -58,4 +57,20 @@ export async function checkSignedIn(page: ReadOnlyPage, canvasUrl: string): Prom
     const u = new URL(page.url());
     throw new SignInError(`sign-in page at ${u.origin}${u.pathname}: Canvas is signed out; run ops-pc canvas login`);
   }
+}
+
+/** A course id from what the dashboard loaded: dashboard cards, else the GraphQL enrollments. Never guessed. */
+export function firstCourseId(json: CollectedJson[]): string {
+  const cards = json.find((j) => j.path.startsWith("/api/v1/dashboard/dashboard_cards"))?.body;
+  if (Array.isArray(cards) && cards.length > 0) return String((cards[0] as { id?: unknown }).id ?? "");
+  for (const j of json) {
+    const enr = (j.body as { data?: { legacyNode?: { enrollments?: unknown } } } | null)?.data?.legacyNode?.enrollments;
+    if (Array.isArray(enr)) {
+      for (const e of enr) {
+        const id = (e as { course?: { _id?: unknown } } | null)?.course?._id;
+        if (typeof id === "string" && /^\d+$/.test(id)) return id;
+      }
+    }
+  }
+  return "";
 }
