@@ -30,6 +30,7 @@ test("AC-5.1 POST, PUT and DELETE never reach the server, are logged as aborted,
   const writes = fc.requests.filter((x) => !x.startsWith("GET ") && !x.startsWith("HEAD "));
   assert.deepEqual(writes, [], "fetch writes, beacon, iframe form post and WebSocket must all be stopped");
   assert.ok(fc.requests.includes("GET /form-frame"), "the iframe loaded, so its form post was attempted");
+  assert.ok(!fc.requests.some((x) => x.startsWith("UPGRADE")), "a WebSocket (page or worker) reached the server");
   assert.ok(fc.requests.includes("GET /api/v1/dashboard/dashboard_cards"), fc.requests.join("\n"));
   const aborted = new Set(r.page.aborted().map((a) => `${a.method} ${a.path}`));
   for (const a of ["DELETE /api/v1/conversations/1", "POST /api/v1/page_views", "PUT /api/v1/users/self/settings", "POST /api/v1/beacon", "POST /api/v1/form-post", "WEBSOCKET /ws"]) {
@@ -135,6 +136,9 @@ test("AC-5.5 shape keeps keys and drops values", () => {
   assert.ok(!s.includes("secret") && !s.includes('"x"'), s);
   const byId = shape({ "12345": { a: 1 }, "67890": { a: 2 } });
   assert.ok(!byId.includes("12345"), "id-keyed map keys printed: " + byId);
+  const byName = shape({ course_123: { a: 1 }, "Course A": 2, "3f2a9c1e-0b7d-4c1a-9e2f-1a2b3c4d5e6f": 3 });
+  for (const k of ["course_123", "Course A", "3f2a9c1e"]) assert.ok(!byName.includes(k), "data-like key printed: " + byName);
+  assert.ok(shape({ due_at: 1, html_url: 2 }).includes("html_url"));
 });
 
 test("AC-5.6 service workers are blocked", async () => {

@@ -29,6 +29,8 @@ const WRITES = `
   else fetch("/sw-blocked");
   navigator.sendBeacon("/api/v1/beacon", "x");
   try { const ws = new WebSocket(location.origin.replace("http", "ws") + "/ws"); ws.onopen = () => ws.send("write"); } catch {}
+  try { new Worker("/worker.js"); } catch {}
+  try { new SharedWorker("/worker.js"); } catch {}
   const f = document.createElement("iframe"); f.src = "/form-frame"; document.body.appendChild(f);`;
 
 const page = (script: string) =>
@@ -66,6 +68,11 @@ export async function startFakeCanvas(data: FakeCanvasData = { cards: [], groups
     if (m) return html(page(`fetch("/api/v1/courses/${m[1]}/assignment_groups?include[]=assignments&include[]=submission").then(r => r.text());${WRITES}`));
     m = /^\/api\/v1\/courses\/(\d+)\/assignment_groups$/.exec(p);
     if (m) return json(fc.data.groups[m[1]] ?? []);
+    if (p === "/worker.js") {
+      res.writeHead(200, { "content-type": "text/javascript" });
+      return res.end(`try { const ws = new WebSocket(location.origin.replace("http", "ws") + "/ws-worker"); ws.onopen = () => ws.send("write"); } catch {}
+        fetch("/api/v1/worker-post", { method: "POST" }).catch(() => {});`);
+    }
     if (p === "/sw.js") { res.writeHead(200, { "content-type": "text/javascript" }); return res.end("self.addEventListener('fetch', () => {});"); }
     if (p === "/sw-registered" || p === "/sw-blocked") { res.writeHead(204); return res.end(); }
     res.writeHead(404); res.end();
