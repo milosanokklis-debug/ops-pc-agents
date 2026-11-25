@@ -11,7 +11,7 @@ const TZ = "America/New_York";
 const COURSE = { id: "101", name: "Course A" };
 const coursePage = (subs: unknown = fx("submissions")): CollectedJson[] => [
   cj("GET", "/api/v1/courses/101/assignment_groups?include[]=assignments", fx("assignment-groups")),
-  ...(subs === undefined ? [] : [cj("GET", "/api/v1/courses/101/students/submissions?per_page=50", subs)]),
+  ...(subs === null ? [] : [cj("GET", "/api/v1/courses/101/students/submissions?per_page=50", subs)]),
 ];
 const byId = (r: ReturnType<typeof mapCourse>) => new Map(r.tasks.map((t) => [t.source_id, t]));
 
@@ -87,7 +87,7 @@ test("AC-6.4 submitted_at, excused, submitted, graded and pending_review are don
 test("AC-6.4 an assignment with no submission info produces no Task and is counted unparsed", () => {
   const r = mapCourse(COURSE, coursePage(), TZ);
   assert.ok(!byId(r).has("101:2007"));
-  const none = mapCourse(COURSE, coursePage(undefined), TZ);
+  const none = mapCourse(COURSE, coursePage(null), TZ);
   assert.equal(none.tasks.length, 0, "no submissions response at all");
   assert.equal(none.unparsed, 7, "every published assignment");
 });
