@@ -26,6 +26,30 @@ export interface FakeGoogleOptions {
   scope?: string;
 }
 
+/** A made-up Gmail message: only the fields the intake reads. */
+export interface FakeMessage {
+  id: string;
+  /** Milliseconds since the epoch, as Gmail's internalDate. */
+  at: number;
+  /** SENT for a message the mailbox owner sent. */
+  labels?: string[];
+  from: string;
+  subject: string;
+  snippet?: string;
+}
+
+export interface FakeThread {
+  id: string;
+  messages: FakeMessage[];
+}
+
+export interface GmailRequest {
+  method: string;
+  path: string;
+  q: string | null;
+  mailbox: string | null;
+}
+
 export interface FakeGoogle {
   url: string;
   env: { OPS_PC_GOOGLE_AUTH_URL: string; OPS_PC_GOOGLE_TOKEN_URL: string };
@@ -34,6 +58,13 @@ export interface FakeGoogle {
   tokenRequests: URLSearchParams[];
   /** Refresh tokens Google no longer accepts. */
   revoked: Set<string>;
+  /** Extra refresh tokens and the mailbox each one signs in (its access token is "ya29.AT-<mailbox>"). */
+  accounts: Map<string, string>;
+  /** Threads per mailbox name. */
+  gmail: Record<string, FakeThread[]>;
+  gmailRequests: GmailRequest[];
+  /** Base URL for OPS_PC_GMAIL_URL. */
+  gmailUrl: string;
   close(): Promise<void>;
 }
 
@@ -47,6 +78,10 @@ export async function startFakeGoogle(opts: FakeGoogleOptions = {}): Promise<Fak
     authRequests: [],
     tokenRequests: [],
     revoked: new Set(),
+    accounts: new Map(),
+    gmail: {},
+    gmailRequests: [],
+    gmailUrl: "",
     close: async () => {},
   };
   const server: Server = createServer(async (req, res) => {
@@ -92,16 +127,51 @@ export async function startFakeGoogle(opts: FakeGoogleOptions = {}): Promise<Fak
       }
       if (p.get("grant_type") === "refresh_token") {
         const rt = p.get("refresh_token") ?? "";
+        const account = g.accounts.get(rt);
+        if (account && !g.revoked.has(rt)) return json(200, { access_token: `ya29.AT-${account}`, expires_in: 3599, token_type: "Bearer", scope: GRANTED_SCOPE });
         if (rt !== REFRESH_TOKEN || g.revoked.has(rt)) return json(400, { error: "invalid_grant", error_description: "SENTINEL-DESCRIPTION " + rt });
         return json(200, { access_token: REFRESHED_TOKEN, expires_in: 3599, token_type: "Bearer", scope: GRANTED_SCOPE });
       }
       return json(400, { error: "unsupported_grant_type" });
+    }
+    if (u.pathname.startsWith("/gmail/v1/")) {
+      const auth = String(req.headers.authorization ?? "");
+      const mailbox = auth.startsWith("Bearer ya29.AT-") ? auth.slice("Bearer ya29.AT-".length) : null;
+      g.gmailRequests.push({ method: req.method ?? "", path: u.pathname, q: u.searchParams.get("q"), mailbox });
+      if (req.method !== "GET") return json(405, { error: { code: 405, message: "read only fake" } });
+      if (!mailbox || !(mailbox in g.gmail)) return json(401, { error: { code: 401, message: "bad token" } });
+      const threads = g.gmail[mailbox];
+      if (u.pathname === "/gmail/v1/users/me/threads") {
+        const after = Number(/after:(\d+)/.exec(u.searchParams.get("q") ?? "")?.[1] ?? 0) * 1000;
+        const hits = threads.filter((t) => t.messages.some((m) => m.at > after));
+        // Two per page, so paging is exercised.
+        const start = Number(u.searchParams.get("pageToken") ?? 0);
+        const page = hits.slice(start, start + 2);
+        const next = start + 2 < hits.length ? String(start + 2) : undefined;
+        return json(200, { threads: page.map((t) => ({ id: t.id, historyId: "1" })), resultSizeEstimate: hits.length, ...(next ? { nextPageToken: next } : {}) });
+      }
+      const m = /^\/gmail\/v1\/users\/me\/threads\/([^/]+)$/.exec(u.pathname);
+      const t = m && threads.find((x) => x.id === m[1]);
+      if (!t) return json(404, { error: { code: 404, message: "not found" } });
+      return json(200, {
+        id: t.id,
+        historyId: "1",
+        messages: t.messages.map((x) => ({
+          id: x.id,
+          threadId: t.id,
+          labelIds: x.labels ?? ["INBOX"],
+          snippet: x.snippet ?? "",
+          internalDate: String(x.at),
+          payload: { headers: [{ name: "From", value: x.from }, { name: "Subject", value: x.subject }] },
+        })),
+      });
     }
     json(404, { error: "not_found" });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   g.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   g.env = { OPS_PC_GOOGLE_AUTH_URL: g.url + "/auth", OPS_PC_GOOGLE_TOKEN_URL: g.url + "/token" };
+  g.gmailUrl = g.url + "/gmail/v1";
   g.close = () =>
     new Promise((r) => {
       server.closeAllConnections();
