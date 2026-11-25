@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# ops-pc: entry point for the PC feeds. Runs the TypeScript sources with Node's built-in type stripping.
+set -euo pipefail
+here="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+exec node --no-warnings=ExperimentalWarning "$here/src/cli.ts" "$@"
