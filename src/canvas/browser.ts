@@ -33,6 +33,8 @@ export interface ReaderOptions {
   /** "chrome" (default) or "chromium" (Playwright's bundled browser). */
   channel?: string;
   headless?: boolean;
+  /** Canvas session cookies saved by `canvas login`; added before the first page, saved back on close. */
+  sessionFile?: string;
 }
 
 export interface Reader {
@@ -146,4 +148,9 @@ export function shape(value: unknown, depth = 8): string {
     return `{${parts.join(", ")}}`;
   }
   return "";
+}
+
+/** Saves the session cookies for the Canvas host to a 0600 file. */
+export async function saveSession(ctx: BrowserContext, canvasUrl: string, file: string): Promise<number> {
+  throw new Error("not implemented");
 }
