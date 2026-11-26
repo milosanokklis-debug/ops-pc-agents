@@ -60,7 +60,7 @@ export function isLane(v: unknown): v is Lane {
 }
 
 /** This OS user, as ops-controller finds it: USER, then LOGNAME, then the account database. */
-function userName(env: Env): string {
+export function userName(env: Env): string {
   if (env.USER) return env.USER;
   if (env.LOGNAME) return env.LOGNAME;
   try {
@@ -70,11 +70,15 @@ function userName(env: Env): string {
   }
 }
 
+/** This OS user, cleaned for names and hostnames like ops-controller does it. */
+export function deviceUser(env: Env): string {
+  return userName(env).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "user";
+}
+
 /** One OS user on one host is one device: `ops-pc-agents:<user>@<host>`, cleaned like ops-controller's device_name(). */
 export function deviceName(env: Env): string {
-  const user = userName(env).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "user";
   const host = hostname().split(".")[0].toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "device";
-  return `ops-pc-agents:${user}@${host}`;
+  return `ops-pc-agents:${deviceUser(env)}@${host}`;
 }
 
 /** This user's lane (config.json), personal when unset. Every Task this device sends carries it. */

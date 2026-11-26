@@ -7,8 +7,8 @@ import { join, resolve } from "node:path";
 import type { Io } from "../common/io.ts";
 import type { Env } from "../common/paths.ts";
 
-const REPO = resolve(import.meta.dirname, "..", "..");
-const BIN = join(REPO, "bin", "ops-pc");
+export const REPO = resolve(import.meta.dirname, "..", "..");
+export const BIN = join(REPO, "bin", "ops-pc");
 
 /** Each feed and its OnCalendar lines (systemd calendar syntax, local time unless OPS_PC_TZ is set). */
 export const SCHEDULE: Record<string, string[]> = {
