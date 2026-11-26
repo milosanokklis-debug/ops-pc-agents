@@ -80,9 +80,12 @@ export async function initDevice(env: Env, opts: { force?: boolean; lane?: Lane 
   if (!opts.force && secrets.get(KEY_ACCOUNT)) {
     throw new Error(`a device key already exists (${secrets.where(KEY_ACCOUNT)}); use --force to replace it`);
   }
+  // The lane belongs to this user and outlives a new key (--force keeps it unless --lane is given).
+  // Written first, so a config that cannot be written leaves the old key in place.
+  const c = readConfig(env);
+  if (opts.lane && opts.lane !== c.lane) writeConfig(env, { ...c, lane: opts.lane });
   const k = await generateDeviceKeys();
   const stored = secrets.set(KEY_ACCOUNT, k.privateKey);
-  if (opts.lane && opts.lane !== readConfig(env).lane) writeConfig(env, { ...readConfig(env), lane: opts.lane });
   return { publicKey: k.publicKey, name: deviceName(env), lane: deviceLane(env), stored };
 }
 

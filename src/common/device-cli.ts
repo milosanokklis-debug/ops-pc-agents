@@ -5,8 +5,8 @@ import { deviceLane, hubSettings, initDevice, isLane, keyLocation, loadPrivateKe
 export async function deviceCommand(args: string[], io: Io): Promise<number> {
   const [cmd, ...rest] = args;
   if (cmd === "init") {
-    const i = rest.indexOf("--lane");
-    const lane = i >= 0 ? rest[i + 1] : undefined;
+    const i = rest.findIndex((a) => a === "--lane" || a.startsWith("--lane="));
+    const lane = i < 0 ? undefined : rest[i].startsWith("--lane=") ? rest[i].slice(7) : rest[i + 1];
     if (i >= 0 && !isLane(lane)) {
       io.err("--lane must be personal or work");
       return 2;
