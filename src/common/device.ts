@@ -37,7 +37,15 @@ const configFile = (env: Env) => join(paths(env).configDir, "config.json");
 
 export function readConfig(env: Env): ConfigFile {
   const f = configFile(env);
-  return existsSync(f) ? (JSON.parse(readFileSync(f, "utf8")) as ConfigFile) : {};
+  if (!existsSync(f)) return {};
+  let c: unknown;
+  try {
+    c = JSON.parse(readFileSync(f, "utf8"));
+  } catch {
+    c = null;
+  }
+  if (!c || typeof c !== "object" || Array.isArray(c)) throw new Error(`${f} is not a JSON object; fix it or run setup again`);
+  return c as ConfigFile;
 }
 
 export function writeConfig(env: Env, c: ConfigFile): void {

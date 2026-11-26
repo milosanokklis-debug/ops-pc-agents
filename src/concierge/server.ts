@@ -47,11 +47,16 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
 
 /** This user's concierge port: OPS_PC_CONCIERGE_PORT, else config.json concierge_port (set by setup), else 8788. */
 export function conciergePort(env: Env): number {
-  return Number(env.OPS_PC_CONCIERGE_PORT || readConfig(env).concierge_port || DEFAULT_PORT);
+  const [from, raw] = env.OPS_PC_CONCIERGE_PORT
+    ? ["OPS_PC_CONCIERGE_PORT", env.OPS_PC_CONCIERGE_PORT]
+    : ["config.json concierge_port", readConfig(env).concierge_port ?? DEFAULT_PORT];
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`${from} must be a port number`);
+  return port;
 }
 
 export async function startServer(env: Env, f: typeof fetch = fetch, port = conciergePort(env)): Promise<Running> {
-  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("OPS_PC_CONCIERGE_PORT (or config.json concierge_port) must be a port number");
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("the concierge port must be a port number");
   // Audio is removed after each reply; a crash can leave one behind, so clear the concierge's own files at startup
   // (the prefix keeps files that `ops-pc speech say` saved there).
   const speechDir = join(paths(env).stateDir, "speech");
