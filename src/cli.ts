@@ -9,7 +9,7 @@ import { conciergeCommand } from "./concierge/cli.ts";
 import { speechCommand } from "./speech/speech.ts";
 
 const USAGE = `usage: ops-pc <agent> <command>
-  device init [--force] | set <id> [--url <hub url>] | show
+  device init [--force] [--lane personal|work] | set <id> [--url <hub url>] | show
   canvas login | probe | run [--print] | status
   email setup-client | login <label> | run [--print] | status
   scholarships run [--print] | status

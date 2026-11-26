@@ -1,11 +1,17 @@
 // `ops-pc device init|set|show`
 import type { Io } from "./io.ts";
-import { hubSettings, initDevice, keyLocation, loadPrivateKey, publicKeyOf, setDevice } from "./device.ts";
+import { deviceLane, hubSettings, initDevice, isLane, keyLocation, loadPrivateKey, publicKeyOf, setDevice } from "./device.ts";
 
 export async function deviceCommand(args: string[], io: Io): Promise<number> {
   const [cmd, ...rest] = args;
   if (cmd === "init") {
-    const r = await initDevice(io.env, { force: rest.includes("--force") });
+    const i = rest.indexOf("--lane");
+    const lane = i >= 0 ? rest[i + 1] : undefined;
+    if (i >= 0 && !isLane(lane)) {
+      io.err("--lane must be personal or work");
+      return 2;
+    }
+    const r = await initDevice(io.env, { force: rest.includes("--force"), lane: isLane(lane) ? lane : undefined });
     io.out(`public key: ${r.publicKey}`);
     io.out(`lane: ${r.lane}`);
     io.out(`name: ${r.name}`);
@@ -35,11 +41,12 @@ export async function deviceCommand(args: string[], io: Io): Promise<number> {
     const key = loadPrivateKey(io.env);
     io.out(`device id: ${s.deviceId ?? "(not set: ops-pc device set <id>)"}`);
     io.out(`hub: ${s.url}`);
+    io.out(`lane: ${deviceLane(io.env)}`);
     io.out(key ? `public key: ${await publicKeyOf(key)}` : "public key: (none: ops-pc device init)");
     if (key) io.out(`private key stored in: ${keyLocation(io.env)}`);
     return 0;
   }
-  io.err("usage: ops-pc device init [--force] | set <id> [--url <hub url>] | show");
+  io.err("usage: ops-pc device init [--force] [--lane personal|work] | set <id> [--url <hub url>] | show");
   return 2;
 }
 
