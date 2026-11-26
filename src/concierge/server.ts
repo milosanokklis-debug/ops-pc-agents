@@ -49,7 +49,11 @@ export async function startServer(env: Env, f: typeof fetch = fetch, port = Numb
   // Audio is removed after each reply; a crash can leave one behind, so clear the concierge's own files at startup
   // (the prefix keeps files that `ops-pc speech say` saved there).
   const speechDir = join(paths(env).stateDir, "speech");
-  if (existsSync(speechDir)) for (const n of readdirSync(speechDir)) if (n.startsWith(SPEECH_PREFIX)) rmSync(join(speechDir, n), { force: true });
+  try {
+    if (existsSync(speechDir)) for (const n of readdirSync(speechDir)) if (n.startsWith(SPEECH_PREFIX)) rmSync(join(speechDir, n), { force: true, recursive: true });
+  } catch {
+    // a sweep problem never stops the service from starting
+  }
   const verify = accessVerifier(accessConfig(env), f);
   let queue: Promise<unknown> = Promise.resolve();
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
