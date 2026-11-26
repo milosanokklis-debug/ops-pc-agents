@@ -1,7 +1,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { main } from "../src/cli.ts";
@@ -15,6 +15,8 @@ after(() => Promise.allSettled(servers.map((s) => new Promise((r) => s.close(r))
 interface User {
   t: TestEnv;
   env: Record<string, string | undefined>;
+  bin: string;
+  state: string;
   /** Every systemctl and loginctl call, as "systemctl <args>" / "loginctl <args>". */
   calls(): string[];
 }
@@ -45,7 +47,7 @@ exit 0
 echo "loginctl $*" >> ${log}
 case "$1" in
   show-user) if [ -e "${st}/linger" ]; then echo yes; else echo no; fi ;;
-  enable-linger) : > "${st}/linger" ;;
+  enable-linger) [ -e "${st}/fail-linger" ] && { echo "Access denied" >&2; exit 1; }; : > "${st}/linger" ;;
 esac
 exit 0
 `,
@@ -53,7 +55,7 @@ exit 0
   chmodSync(join(bin, "systemctl"), 0o755);
   chmodSync(join(bin, "loginctl"), 0o755);
   const env = { ...t.env, USER: name, PATH: `${bin}:${t.env.PATH}` };
-  return { t, env, calls: () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : []) };
+  return { t, env, bin, state: st, calls: () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : []) };
 }
 
 async function setup(u: User, ...args: string[]) {
@@ -237,4 +239,65 @@ test("AC-3.7 each user's feed timers are written under that user's HOME and enab
   }
   assert.ok(a.calls().includes("loginctl enable-linger alice"));
   assert.ok(b.calls().includes("loginctl enable-linger bob"));
+});
+
+test("AC-3.6 the concierge env step names both settings: OPS_PC_ACCESS_TEAM and OPS_PC_CONCIERGE_AUD", async () => {
+  const b = user("bob");
+  const r = await setup(b, "--user-only", "--lane", "work");
+  const line = r.out.split("\n").find((l) => /next: .*concierge\.env/.test(l)) ?? "";
+  assert.match(line, /OPS_PC_ACCESS_TEAM/);
+  assert.match(line, /OPS_PC_CONCIERGE_AUD/);
+});
+
+test("AC-3.6 a hand-written concierge unit is left alone and named as an owner step", async () => {
+  const a = user("alice");
+  mkdirSync(unitDir(a), { recursive: true });
+  const unit = join(unitDir(a), "ops-pc-concierge.service");
+  writeFileSync(unit, "[Service]\nEnvironment=OPS_PC_CONCIERGE_AUD=by-hand\n");
+  const r = await setup(a, "--lane", "personal");
+  assert.equal(r.rc, 0, r.out);
+  assert.equal(readFileSync(unit, "utf8"), "[Service]\nEnvironment=OPS_PC_CONCIERGE_AUD=by-hand\n");
+  assert.match(r.out, /next: .*written by hand/);
+});
+
+test("AC-3.7 linger that needs a password becomes a sudo next: line, not a failure", async () => {
+  const a = user("alice");
+  writeFileSync(join(a.state, "fail-linger"), "");
+  const r = await setup(a, "--lane", "personal");
+  assert.equal(r.rc, 0, r.out);
+  assert.match(r.out, /next: sudo loginctl enable-linger alice/);
+  assert.doesNotMatch(r.out, /failed/);
+  const again = await setup(a, "--lane", "personal");
+  assert.match(again.out, /\b0 changes\b/, again.out);
+});
+
+test("AC-3.4 a missing systemctl stops a full setup with rc 1 before it writes anything", async () => {
+  const a = user("alice");
+  rmSync(join(a.bin, "systemctl"));
+  const r = await setup(a, "--lane", "personal");
+  assert.equal(r.rc, 1, r.out);
+  assert.match(r.out, /next: install systemctl/);
+  assert.deepEqual(snapshot(a.env.HOME!), {});
+  assert.deepEqual(snapshot(a.env.OPS_PC_HOME!), {});
+});
+
+test("AC-3.1 a bad --port or an unknown flag exits 2", async () => {
+  const a = user("alice");
+  assert.equal((await setup(a, "--lane", "personal", "--port", "99999")).rc, 2);
+  assert.equal((await setup(a, "--lane", "personal", "--frobnicate")).rc, 2);
+  assert.deepEqual(snapshot(a.env.OPS_PC_HOME!), {});
+});
+
+test("AC-3.1 a full setup warns when 127.0.0.1:8788 is already in use (another user's concierge?)", async () => {
+  const s = createServer();
+  servers.push(s);
+  const bound = await new Promise<boolean>((r) => {
+    s.once("error", () => r(false));
+    s.listen(8788, "127.0.0.1", () => r(true));
+  });
+  const a = user("alice");
+  const r = await setup(a, "--lane", "personal");
+  assert.equal(r.rc, 0, r.out);
+  assert.match(r.out, /8788 is in use.*--user-only/);
+  if (bound) await new Promise((r2) => s.close(r2));
 });
