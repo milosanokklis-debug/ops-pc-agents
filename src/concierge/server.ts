@@ -50,7 +50,7 @@ export function conciergePort(env: Env): number {
   const [from, raw] = env.OPS_PC_CONCIERGE_PORT
     ? ["OPS_PC_CONCIERGE_PORT", env.OPS_PC_CONCIERGE_PORT]
     : ["config.json concierge_port", readConfig(env).concierge_port ?? DEFAULT_PORT];
-  const port = Number(raw);
+  const port = typeof raw === "number" || (typeof raw === "string" && /^\d+$/.test(raw)) ? Number(raw) : NaN;
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`${from} must be a port number`);
   return port;
 }

@@ -4,9 +4,11 @@
 // is already set up. Each step checks first and is skipped when done, so a second run changes nothing.
 // Sign-ins, the device registration and the tunnel route are printed as `next:` lines; it never handles a secret.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { delimiter, join } from "node:path";
+import { parseEnv } from "node:util";
 import type { Io } from "../common/io.ts";
 import { paths, type Env } from "../common/paths.ts";
 import {
@@ -25,16 +27,16 @@ import {
   type Lane,
 } from "../common/device.ts";
 import { DEFAULT_PORT } from "../concierge/server.ts";
-import { BIN, REPO, systemctl, unitDir, units, type Unit } from "../timers/timers.ts";
+import { lit, REPO, serviceLines, systemctl, unitDir, units, type Unit } from "../timers/timers.ts";
 
 const USAGE = "usage: ops-pc setup --lane personal|work [--user-only] [--port <n>] [--dry-run]";
-export const DOMAIN = "milovonklis.cc";
-export const OWNER_HOST = `concierge.${DOMAIN}`;
+const DOMAIN = "milovonklis.cc";
+const OWNER_HOST = `concierge.${DOMAIN}`;
 /** The Zero Trust team (not a secret: it is the public <team>.cloudflareaccess.com name). */
 const ACCESS_TEAM = "little-heart-1c6e";
 const TUNNEL = "this PC's tunnel (ssh connectoion on zeepo, shab-work-pc on the work PC)";
 const CONCIERGE_UNIT = "ops-pc-concierge.service";
-/** A second user's concierge port is the first free one from here (8788 is the first user's, 8880 Kokoro's). */
+/** A second user's concierge port is the next free one from here (8788 is the first user's, 8880 Kokoro's). */
 const FIRST_EXTRA_PORT = 8789;
 const LAST_EXTRA_PORT = 8879;
 const REQUIRED = ["systemctl", "loginctl"];
@@ -93,7 +95,6 @@ class Setup {
   changes = 0;
   todo = 0;
   failed: string[] = [];
-  private unitsChanged = false;
   /** The port saved before this run, so a running concierge is restarted when it changes. */
   private portBefore: number | undefined;
 
@@ -116,15 +117,15 @@ class Setup {
     this.say(step, `next: ${msg}`);
   }
 
-  /** A changing systemctl/loginctl call: printed under --dry-run, else run. True when it ran and exited 0. */
-  change(step: string, tool: "systemctl" | "loginctl", args: string[]): boolean {
-    const cmd = `${tool} ${tool === "systemctl" ? "--user " : ""}${args.join(" ")}`;
+  /** A changing `systemctl --user` call: printed under --dry-run, else run. True when it ran and exited 0. */
+  change(step: string, args: string[]): boolean {
+    const cmd = `systemctl --user ${args.join(" ")}`;
     if (this.a.dry) {
       this.say(step, `would run: ${cmd}`);
       return true;
     }
     this.say(step, `run: ${cmd}`);
-    const ok = tool === "systemctl" ? systemctl(this.env, args).ok : probe(this.env, "loginctl", args).ok;
+    const ok = systemctl(this.env, args).ok;
     if (ok) this.changes++;
     else {
       this.say(step, `failed: ${cmd}`);
@@ -227,14 +228,8 @@ class Setup {
       }
     }
     if (port === undefined) {
-      // The scan starts at an offset from this user's uid, so two users on a PC (uids 1000, 1001, ...) start at
-      // different ports even when the other's concierge is not running yet; a bound port is skipped.
-      const span = LAST_EXTRA_PORT - FIRST_EXTRA_PORT + 1;
-      const start = (((process.getuid?.() ?? 1000) - 1000) % span + span) % span;
-      for (let i = 0; i < span && port === undefined; i++) {
-        const p = FIRST_EXTRA_PORT + ((start + i) % span);
-        if (await portFree(p)) port = p;
-      }
+      // A port another user saved but whose concierge is not running yet looks free: pass --port to choose another.
+      for (let p = FIRST_EXTRA_PORT; p <= LAST_EXTRA_PORT && port === undefined; p++) if (await portFree(p)) port = p;
       if (port === undefined) throw new Stop(1, `no free port in ${FIRST_EXTRA_PORT}-${LAST_EXTRA_PORT}; pass --port <n>`);
     }
     // A DNS label: the user name without dots or underscores.
@@ -278,18 +273,13 @@ class Setup {
     );
   }
 
-  /** Writes the units that differ; true when any did. */
+  /** Writes the units that differ, then reloads systemd if any did. True when any did. */
   private writeUnits(step: string, us: Unit[]): boolean {
     const dir = unitDir(this.env);
     let wrote = false;
     for (const u of us) wrote = this.write(step, join(dir, u.name), u.text) || wrote;
-    this.unitsChanged ||= wrote;
+    if (wrote) this.change(step, ["daemon-reload"]);
     return wrote;
-  }
-
-  private reload(step: string) {
-    if (this.unitsChanged) this.change(step, "systemctl", ["daemon-reload"]);
-    this.unitsChanged = false;
   }
 
   private enabled(unit: string): boolean {
@@ -300,10 +290,9 @@ class Setup {
   timers() {
     const us = units(this.env);
     this.writeUnits("timers", us);
-    this.reload("timers");
     for (const u of us.filter((x) => x.name.endsWith(".timer"))) {
       if (this.enabled(u.name)) this.say("timers", `ok: ${u.name} enabled`);
-      else this.change("timers", "systemctl", ["enable", "--now", u.name]);
+      else this.change("timers", ["enable", "--now", u.name]);
     }
   }
 
@@ -329,8 +318,7 @@ class Setup {
       this.write("concierge", envFile, template, 0o600);
     }
     const rewritten = this.writeUnits("concierge", [conciergeUnit(this.env, envFile)]);
-    this.reload("concierge");
-    const vars = readEnvFile(envFile);
+    const vars = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {};
     if (!vars.OPS_PC_ACCESS_TEAM || !vars.OPS_PC_CONCIERGE_AUD) {
       this.owner(
         "concierge",
@@ -339,9 +327,18 @@ class Setup {
       return;
     }
     this.say("concierge", `port ${cfg.concierge_port} on 127.0.0.1`);
-    if (!this.enabled(CONCIERGE_UNIT)) this.change("concierge", "systemctl", ["enable", "--now", CONCIERGE_UNIT]);
-    else if (rewritten || cfg.concierge_port !== this.portBefore) this.change("concierge", "systemctl", ["try-restart", CONCIERGE_UNIT]);
+    // The settings the running service was started with, so an edited concierge.env restarts it.
+    const applied = join(paths(this.env).stateDir, "concierge.env.sha256");
+    const sha = createHash("sha256").update(readFileSync(envFile)).digest("hex");
+    const settingsChanged = !existsSync(applied) || readFileSync(applied, "utf8").trim() !== sha;
+    let ok = true;
+    if (!this.enabled(CONCIERGE_UNIT)) ok = this.change("concierge", ["enable", "--now", CONCIERGE_UNIT]);
+    else if (rewritten || settingsChanged || cfg.concierge_port !== this.portBefore) ok = this.change("concierge", ["try-restart", CONCIERGE_UNIT]);
     else this.say("concierge", `ok: ${CONCIERGE_UNIT} enabled`);
+    if (ok && settingsChanged && !this.a.dry) {
+      mkdirSync(paths(this.env).stateDir, { recursive: true, mode: 0o700 });
+      writeFileSync(applied, sha + "\n", { mode: 0o600 });
+    }
   }
 
   /** Linger, so this user's timers and concierge run while they are logged out. */
@@ -379,7 +376,6 @@ class Setup {
 const MARK = "# Written by ops-pc setup";
 
 function conciergeUnit(env: Env, envFile: string): Unit {
-  const lit = (s: string) => s.replace(/%/g, "%%");
   return {
     name: CONCIERGE_UNIT,
     text: [
@@ -388,10 +384,8 @@ function conciergeUnit(env: Env, envFile: string): Unit {
       "Description=ops-pc concierge (loopback; reached through the Cloudflare tunnel)",
       "",
       "[Service]",
-      `WorkingDirectory=${lit(REPO)}`,
-      ...(env.PATH ? [`Environment="PATH=${lit(env.PATH)}"`] : []),
       `EnvironmentFile=${lit(envFile)}`,
-      `ExecStart=${/\s/.test(BIN) ? `"${lit(BIN)}"` : lit(BIN)} concierge serve`,
+      ...serviceLines(env, "concierge serve"),
       "Restart=on-failure",
       "",
       "[Install]",
@@ -399,16 +393,6 @@ function conciergeUnit(env: Env, envFile: string): Unit {
       "",
     ].join("\n"),
   };
-}
-
-function readEnvFile(file: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!existsSync(file)) return out;
-  for (const line of readFileSync(file, "utf8").split("\n")) {
-    const m = /^([A-Z_][A-Z0-9_]*)=(.*)$/.exec(line.trim());
-    if (m) out[m[1]] = m[2].trim();
-  }
-  return out;
 }
 
 function probe(env: Env, tool: string, args: string[]): { ok: boolean; out: string } {

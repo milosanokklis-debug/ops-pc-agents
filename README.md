@@ -36,7 +36,8 @@ What it does, in order:
 2. `npm ci` in this checkout when `node_modules` is missing.
 3. this user's config: lane, the concierge port and its public hostname. The first user gets `127.0.0.1:8788` and
    `concierge.milovonklis.cc`; with `--user-only` the user gets the next free port from 8789 (printed) and
-   `concierge-<user>.milovonklis.cc`. A saved port and hostname are kept on later runs.
+   `concierge-<user>.milovonklis.cc`. A saved port and hostname are kept on later runs. Setup only sees ports that
+   are bound now, so when two extra users set up before either concierge runs, give the second one `--port <n>`.
 4. the device key (your keychain) and the registration you do on the website.
 5. the feed timers, `systemctl --user`: Canvas 05:30, email 06:00 and 12:00, scout Mondays 07:00 (local time).
 6. the concierge's unit and `concierge.env` (Access team and AUD); the service starts once both are set.

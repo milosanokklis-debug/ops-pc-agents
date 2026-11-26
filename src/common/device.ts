@@ -84,7 +84,9 @@ export function deviceName(env: Env): string {
 /** This user's lane (config.json), personal when unset. Every Task this device sends carries it. */
 export function deviceLane(env: Env): Lane {
   const l = readConfig(env).lane;
-  return isLane(l) ? l : "personal";
+  if (l === undefined) return "personal";
+  if (!isLane(l)) throw new Error(`${configFile(env)}: lane must be personal or work, not ${JSON.stringify(l)}`);
+  return l;
 }
 
 export async function initDevice(env: Env, opts: { force?: boolean; lane?: Lane } = {}): Promise<InitResult> {
