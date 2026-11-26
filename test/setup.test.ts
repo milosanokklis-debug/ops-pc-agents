@@ -64,6 +64,15 @@ async function setup(u: User, ...args: string[]) {
   return { rc, out: io.lines.join("\n"), err: io.errors.join("\n") };
 }
 
+/** Whether 127.0.0.1:<port> can be bound right now. */
+async function free(port: number): Promise<boolean> {
+  const s = createServer();
+  return new Promise((r) => {
+    s.once("error", () => r(false));
+    s.listen(port, "127.0.0.1", () => s.close(() => r(true)));
+  });
+}
+
 const config = (u: User) => JSON.parse(readFileSync(join(u.env.OPS_PC_HOME!, "config", "config.json"), "utf8"));
 const unitDir = (u: User) => join(u.env.HOME!, ".config", "systemd", "user");
 
@@ -96,7 +105,9 @@ test("AC-3.1 two users get their own config, key, units, port and hostname", asy
   assert.equal(cb.lane, "work");
   assert.equal(ca.concierge_port, 8788);
   assert.equal(ca.concierge_host, "concierge.milovonklis.cc");
+  // The next free port from 8789 (8789 itself unless something on this host holds it).
   assert.ok(Number.isInteger(cb.concierge_port) && cb.concierge_port >= 8789, String(cb.concierge_port));
+  if (await free(8789)) assert.equal(cb.concierge_port, 8789);
   assert.equal(cb.concierge_host, "concierge-bob.milovonklis.cc");
   assert.match(ra.out, /\b8788\b/);
   assert.match(rb.out, new RegExp(`\\b${cb.concierge_port}\\b`));
@@ -119,15 +130,17 @@ test("AC-3.1 two users get their own config, key, units, port and hostname", asy
 test("AC-3.2 a second user skips a port that is already bound and prints the one it took", async () => {
   const s = createServer();
   servers.push(s);
-  await new Promise<void>((r) => {
-    s.once("error", () => r()); // already bound by something else: just as good
+  await new Promise<void>((r, j) => {
+    s.once("error", j);
     s.listen(8789, "127.0.0.1", () => r());
   });
   const b = user("bob");
   const r = await setup(b, "--user-only", "--lane", "work");
   assert.equal(r.rc, 0, r.out + r.err);
   const port = config(b).concierge_port;
-  assert.ok(port > 8789, String(port));
+  let expect = 8790;
+  while (!(await free(expect))) expect++;
+  assert.equal(port, expect);
   assert.match(r.out, new RegExp(`concierge port ${port}\\b`));
 });
 
@@ -300,4 +313,18 @@ test("AC-3.1 a full setup warns when 127.0.0.1:8788 is already in use (another u
   assert.equal(r.rc, 0, r.out);
   assert.match(r.out, /8788 is in use.*--user-only/);
   if (bound) await new Promise((r2) => s.close(r2));
+});
+
+test("AC-3.6 an edited concierge.env restarts a running concierge on the next setup", async () => {
+  const a = user("alice");
+  assert.equal((await setup(a, "--lane", "personal")).rc, 0);
+  const envFile = join(a.env.OPS_PC_HOME!, "config", "concierge.env");
+  writeFileSync(envFile, readFileSync(envFile, "utf8").replace(/^OPS_PC_CONCIERGE_AUD=.*$/m, "OPS_PC_CONCIERGE_AUD=aud-1"));
+  assert.equal((await setup(a, "--lane", "personal")).rc, 0);
+  assert.ok(a.calls().includes("systemctl --user enable --now ops-pc-concierge.service"));
+  const n = a.calls().length;
+  assert.match((await setup(a, "--lane", "personal")).out, /\b0 changes\b/);
+  writeFileSync(envFile, readFileSync(envFile, "utf8").replace(/^OPS_PC_CONCIERGE_AUD=.*$/m, "OPS_PC_CONCIERGE_AUD=aud-2"));
+  assert.equal((await setup(a, "--lane", "personal")).rc, 0);
+  assert.ok(a.calls().slice(n).includes("systemctl --user try-restart ops-pc-concierge.service"), a.calls().slice(n).join("\n"));
 });
