@@ -9,7 +9,7 @@ import { HubError, personClient, type JobInput, type QuickAnswer, type Schedule,
 import { paths, type Env } from "../common/paths.ts";
 import { openStore, type Store } from "../common/store.ts";
 import { deviceCall, deliverSends } from "../common/sends.ts";
-import { hubSettings } from "../common/device.ts";
+import { deviceLane, hubSettings } from "../common/device.ts";
 import { secretStore } from "../common/secrets.ts";
 import { runModel } from "../common/model.ts";
 import { systemctl } from "../timers/timers.ts";
@@ -219,7 +219,7 @@ async function run(ctx: Ctx, a: Action): Promise<string[]> {
       const due = g.due_at === undefined || g.due_at === null ? null : deadline(g.due_at);
       if (g.due_at && !due) throw new Refused("due_at must be YYYY-MM-DD or ISO 8601");
       const w = await write(ctx, "POST", "/tasks/upsert", {
-        source: "manual", source_id: randomUUID(), lane: "personal", kind: "personal", title, url: null,
+        source: "manual", source_id: randomUUID(), lane: deviceLane(ctx.env), kind: "personal", title, url: null,
         due_at: due, estimate_min: null, status: "open", important: false, meta: { via: "concierge" },
       });
       return [w.ok ? `Captured: ${title}` : `Capture of "${title}" ${w.note}`];

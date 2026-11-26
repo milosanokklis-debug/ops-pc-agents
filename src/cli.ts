@@ -7,9 +7,11 @@ import { timersCommand } from "./timers/timers.ts";
 import { scholarshipsCommand } from "./scholarships/run.ts";
 import { conciergeCommand } from "./concierge/cli.ts";
 import { speechCommand } from "./speech/speech.ts";
+import { setupCommand } from "./setup/setup.ts";
 
 const USAGE = `usage: ops-pc <agent> <command>
-  device init [--force] | set <id> [--url <hub url>] | show
+  setup --lane personal|work [--user-only] [--port <n>] [--dry-run]   (the same as ./install.sh)
+  device init [--force] [--lane personal|work] | set <id> [--url <hub url>] | show
   canvas login | probe | run [--print] | status
   email setup-client | login <label> | run [--print] | status
   scholarships run [--print] | status
@@ -24,6 +26,7 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
   }
   const [agent, ...rest] = argv;
   try {
+    if (agent === "setup") return await setupCommand(rest, io);
     if (agent === "device") return await deviceCommand(rest, io);
     if (agent === "canvas") return await canvasCommand(rest, io);
     if (agent === "email") return await emailCommand(rest, io);

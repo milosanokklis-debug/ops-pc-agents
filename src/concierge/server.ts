@@ -7,6 +7,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { paths, type Env } from "../common/paths.ts";
+import { readConfig } from "../common/device.ts";
 import { join } from "node:path";
 import { ModelError } from "../common/model.ts";
 import { accessConfig, accessVerifier } from "./access.ts";
@@ -44,8 +45,18 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   throw new BadRequest("body must be a JSON object");
 }
 
-export async function startServer(env: Env, f: typeof fetch = fetch, port = Number(env.OPS_PC_CONCIERGE_PORT ?? DEFAULT_PORT)): Promise<Running> {
-  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("OPS_PC_CONCIERGE_PORT must be a port number");
+/** This user's concierge port: OPS_PC_CONCIERGE_PORT, else config.json concierge_port (set by setup), else 8788. */
+export function conciergePort(env: Env): number {
+  const [from, raw] = env.OPS_PC_CONCIERGE_PORT
+    ? ["OPS_PC_CONCIERGE_PORT", env.OPS_PC_CONCIERGE_PORT]
+    : ["config.json concierge_port", readConfig(env).concierge_port ?? DEFAULT_PORT];
+  const port = typeof raw === "number" || (typeof raw === "string" && /^\d+$/.test(raw)) ? Number(raw) : NaN;
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`${from} must be a port number`);
+  return port;
+}
+
+export async function startServer(env: Env, f: typeof fetch = fetch, port = conciergePort(env)): Promise<Running> {
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("the concierge port must be a port number");
   // Audio is removed after each reply; a crash can leave one behind, so clear the concierge's own files at startup
   // (the prefix keeps files that `ops-pc speech say` saved there).
   const speechDir = join(paths(env).stateDir, "speech");
