@@ -5,7 +5,11 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { main } from "../src/cli.ts";
 import { deliver } from "../src/common/deliver.ts";
-import { deviceLane, loadPrivateKey, publicKeyOf, setDevice } from "../src/common/device.ts";
+import * as device from "../src/common/device.ts";
+const { loadPrivateKey, publicKeyOf, setDevice } = device;
+/** Looked up at call time, so a missing export fails an assertion, not the import. */
+const deviceLane = (env: Record<string, string | undefined>): unknown =>
+  (device as unknown as { deviceLane?: (e: typeof env) => unknown }).deviceLane?.(env);
 import { openStore } from "../src/common/store.ts";
 import { startFakeHub, type FakeHub } from "./helpers/fake-hub.ts";
 import { testEnv, captureIo } from "./helpers/env.ts";
