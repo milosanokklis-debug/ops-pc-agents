@@ -11,15 +11,76 @@ Agents that run on the owner's PC and talk to the ops-hub:
 
 They share **common/**, which holds the outbox, device key, hub delivery, secrets and model runner.
 
-Requires Node 22.18 or newer, which runs the TypeScript sources directly. Run `npm install` once, then use `bin/ops-pc`.
+Requires Node 22.18 or newer, which runs the TypeScript sources directly. `./install.sh` runs `npm ci` when needed; then use `bin/ops-pc`.
+
+## Set up a user
+
+The unit is an OS user, not a PC, the same as ops-controller (its docs/owner-steps.md). Each user on a PC has their
+own config (`~/.config/ops-pc-agents`), keychain entries (device key, Google client, Gmail tokens, ElevenLabs key,
+Access token), state (`~/.local/share/ops-pc-agents`), systemd --user units, lane and hub device
+(`ops-pc-agents:<user>@<host>`). A new PC is just its first user. Two users never share any of it.
+
+`./install.sh` (the same as `bin/ops-pc setup`) sets up the user who runs it. Each step checks first and is skipped when
+it is already done, so you can run it again at any time; a second run changes nothing. It writes only under your
+home; the one system-wide change is `loginctl enable-linger <you>`. It never asks for or handles a password or a
+token: every sign-in and dashboard step is printed as a `next:` line, then you run setup again.
+
+```bash
+./install.sh --lane personal --dry-run   # the plan, changes nothing
+./install.sh --lane personal             # do it; read the next: lines at the end
+```
+
+What it does, in order:
+1. checks the PC's tools: Node 22.18+, systemctl, loginctl, secret-tool (else keys go to 0600 files), and docker and
+   cloudflared (machine-wide, for Kokoro and the tunnel; only checked).
+2. `npm ci` in this checkout when `node_modules` is missing.
+3. this user's config: lane, the concierge port and its public hostname. The first user gets `127.0.0.1:8788` and
+   `concierge.milovonklis.cc`; with `--user-only` the user gets the next free port from 8789 (printed) and
+   `concierge-<user>.milovonklis.cc`. A saved port and hostname are kept on later runs.
+4. the device key (your keychain) and the registration you do on the website.
+5. the feed timers, `systemctl --user`: Canvas 05:30, email 06:00 and 12:00, scout Mondays 07:00 (local time).
+6. the concierge's unit and `concierge.env` (Access team and AUD); the service starts once both are set.
+7. linger, so the timers and the concierge run while you are logged out.
+8. the tunnel route: already there for the first user; for another user, a `next:` line with the dashboard route.
+
+Flags: `--lane personal|work` (required), `--user-only`, `--port <n>` (pick the concierge port yourself),
+`--dry-run`. A registered device keeps its lane: setup refuses another `--lane` (a new lane is a new device:
+`ops-pc device init --force --lane <lane>`, register it, run setup with the new lane).
+
+### This PC (zeepo), the first user
+
+```bash
+cd ~/code/new_ai_setup/projects/ops-pc-agents
+./install.sh --lane personal --dry-run
+./install.sh --lane personal
+```
+
+The device that is registered today keeps working: its key and id do not change, and it stays lane personal. Its
+name on the website is only a label; rename it to `ops-pc-agents:<user>@zeepo` if you like.
+
+### Another user on a PC (or the work PC)
+
+Log in as that user, clone the kit and this repo under that user's home, and run the user-only setup:
+
+```bash
+gh auth login --hostname github.com --git-protocol https --web
+gh repo clone milosanokklis-debug/new_ai_setup ~/code/new_ai_setup
+gh repo clone milosanokklis-debug/ops-pc-agents ~/code/new_ai_setup/projects/ops-pc-agents
+cd ~/code/new_ai_setup/projects/ops-pc-agents
+./install.sh --user-only --lane work --dry-run
+./install.sh --user-only --lane work
+```
+
+On a new work PC, the first user runs it without `--user-only`. Then the owner steps below, as that user.
 
 ## Commands
 
 | Command | What it touches |
 |---|---|
-| `ops-pc device init [--force]` | Makes the repo's one device key (hub client, lane personal). The key goes to the keychain (service `ops-pc-agents`, account `device-key`), or to a 0600 file. Prints the public key and device name to register. Never touches ops-controller's `ops-hub` key. |
+| `./install.sh --lane <lane> [--user-only] [--port <n>] [--dry-run]` | `ops-pc setup`: sets up this OS user (see "Set up a user"). |
+| `ops-pc device init [--force] [--lane personal\|work]` | Makes this user's device key (hub client). The key goes to the keychain (service `ops-pc-agents`, account `device-key`), or to a 0600 file. `--lane` saves the lane in config.json (default personal). Prints the public key, lane and device name (`ops-pc-agents:<user>@<host>`) to register. Never touches ops-controller's `ops-hub` key. |
 | `ops-pc device set <id> [--url <hub>]` | Writes the device id and hub URL to `~/.config/ops-pc-agents/config.json` (0600). |
-| `ops-pc device show` | Reads the config and key. Prints the id, hub and public key. |
+| `ops-pc device show` | Reads the config and key. Prints the id, hub, lane and public key. |
 | `ops-pc canvas login` | Opens Chrome (headed) with the Canvas profile so the owner can sign in by hand. Saves the Canvas session cookies to `~/.local/share/ops-pc-agents/canvas-session.json` (0600). |
 | `ops-pc canvas probe` | Opens the dashboard and one course read-only. Prints the shape of the JSON the pages loaded (paths, keys, counts; no values). Fails with a sign-in error if signed out. |
 | `ops-pc canvas run --print` | Reads Canvas read-only and prints the Tasks with counts. Writes nothing and never calls the hub. |
@@ -38,8 +99,8 @@ Requires Node 22.18 or newer, which runs the TypeScript sources directly. Run `n
 | `ops-pc timers status` | `systemctl --user list-timers` for the ops-pc timers. |
 | `ops-pc concierge ask [--conversation <id>] <text>` | One concierge turn without the server. Reads and writes the hub like the service does. |
 | `ops-pc concierge ask --print ...` | Same, but only reads the hub: no hub writes, no held job, no history, no email start. |
-| `ops-pc concierge serve` | Starts the service on `127.0.0.1:8788`. Refuses to start without `OPS_PC_ACCESS_TEAM` and `OPS_PC_CONCIERGE_AUD`. |
-| `ops-pc concierge status` | History mode, conversations, pending sends, whether the Access service token is set, Access settings. Never calls the hub. |
+| `ops-pc concierge serve` | Starts the service on this user's port (`127.0.0.1:8788` for the first user). Refuses to start without `OPS_PC_ACCESS_TEAM` and `OPS_PC_CONCIERGE_AUD`. |
+| `ops-pc concierge status` | History mode, conversations, pending sends, whether the Access service token is set, Access settings, port. Never calls the hub. |
 | `ops-pc concierge setup-token` | Reads an Access service token (client id and secret, two lines on stdin) into the keychain. Never prints it. |
 | `ops-pc speech say --print <text>` | Prints the engine, URL and body it would send. Sends nothing. |
 | `ops-pc speech say <text>` | Speaks with the chosen engine and saves the audio to `~/.local/share/ops-pc-agents/speech/`. |
@@ -65,13 +126,13 @@ The Task fields follow the contract:
 - **Canvas:** source `canvas`; source_id `<course_id>:<assignment_id>`; kind `homework`; due_at in UTC; estimate_min from the model, or null.
 - **Email:** source `gmail`; source_id the thread id; kind `email`; url the Gmail thread link; meta `{sender, mailbox, class}`, plus `invite: true` for invites.
 
-Lane is `personal` for all of them.
+Every Task goes out in this user's lane (config.json, set by setup; `personal` when unset), because the hub ties a device to one lane.
 
 Hub calls other than task upserts (calendar proposals, task progress) go through a second outbox, the send outbox, with the same delivery rules: a row is delivered only when the hub accepts it.
 
 ## Concierge
 
-`POST /message {conversation_id, text}` returns `{reply}`. `POST /run/email` starts the email feed now (the website's button). Every request needs a valid `Cf-Access-Jwt-Assertion`: RS256, signed by the team's keys, with the app's aud, the team's issuer and a future exp. Anything else gets 401 before any work. A person's login and a service token both arrive as this JWT. The server binds 127.0.0.1 only; cloudflared reaches it (see [docs/tunnel.md](docs/tunnel.md)).
+`POST /message {conversation_id, text}` returns `{reply}`. `POST /run/email` starts the email feed now (the website's button). Every request needs a valid `Cf-Access-Jwt-Assertion`: RS256, signed by the team's keys, with the app's aud, the team's issuer and a future exp. Anything else gets 401 before any work. A person's login and a service token both arrive as this JWT. The server binds 127.0.0.1 only, on this user's port; the PC's tunnel reaches it (see [docs/tunnel.md](docs/tunnel.md)).
 
 Each turn is one `claude -p` call (Sonnet by default, never Haiku, no tools). The model picks actions from an allowlist; the code checks each action's arguments and runs it:
 
@@ -154,30 +215,46 @@ How each feed uses the model:
 | `OPS_PC_GOOGLE_AUTH_URL`, `OPS_PC_GOOGLE_TOKEN_URL`, `OPS_PC_GMAIL_URL` | Google's (https only; tests point them at loopback fakes) |
 | `OPS_PC_SCHOLARSHIP_CRITERIA` | `scholarships/criteria.md` |
 | `OPS_PC_ACCESS_TEAM`, `OPS_PC_CONCIERGE_AUD` | unset: `concierge serve` refuses to start |
-| `OPS_PC_CONCIERGE_PORT`, `OPS_PC_CONCIERGE_MODEL` | 8788, `sonnet` (any haiku model falls back to sonnet) |
+| `OPS_PC_CONCIERGE_PORT`, `OPS_PC_CONCIERGE_MODEL` | config.json `concierge_port` (set by setup), else 8788; `sonnet` (any haiku model falls back to sonnet) |
+| `OPS_PC_ACCESS_TEAM`, `OPS_PC_CONCIERGE_AUD` in the service | from `~/.config/ops-pc-agents/concierge.env` (setup makes it) |
 | `OPS_PC_PERSON_URL` | the hub URL (where the concierge sends person-only calls with the service token) |
 | `OPS_PC_KOKORO_URL`, `OPS_PC_ELEVENLABS_URL` | `http://127.0.0.1:8880`, `https://api.elevenlabs.io` |
 
-## Owner steps (once)
+## Owner steps (per user)
 
-1. `ops-pc device init`, register the public key at the hub (lane personal), then `ops-pc device set <id>`.
-2. `ops-pc canvas login`, sign in to Canvas in the window, close it, then check with `ops-pc canvas probe`.
-3. `ops-pc email setup-client` and paste the planner's client id and secret. The redirect URI above must be on that client, and gmail.readonly on its consent screen.
-4. `ops-pc email login school` and `ops-pc email login personal`, signing in with each mailbox.
-5. Fill in `scholarships/criteria.md` and delete its TEMPLATE line. Until then the scout refuses to run.
-6. `ops-pc timers install`, then once `loginctl enable-linger $USER` so the timers run while logged out.
-7. The tunnel, the Access apps and the service tokens: follow [docs/tunnel.md](docs/tunnel.md).
-8. `ops-pc speech setup-key` with an ElevenLabs API key, if you want to trial the hosted voice.
+Run `./install.sh --lane <lane>` (add `--user-only` for a second user on a PC), then each `next:` line it prints,
+then setup again until it prints no `next:`. The steps, as that user:
+
+1. Device: register it on the website (Devices) with the name, lane and public key setup printed, then
+   `ops-pc device set <device id>`. Until then deliveries stop with "no device id".
+2. Concierge settings: put the AUD tag of the Access app `ops-pc concierge` in `~/.config/ops-pc-agents/concierge.env`
+   (`OPS_PC_CONCIERGE_AUD=`), then run setup again; it starts the service ([docs/tunnel.md](docs/tunnel.md)).
+3. Second user only, tunnel: in the Cloudflare dashboard, Networking → Tunnels → `ssh connectoion` (on the work PC:
+   `shab-work-pc`) → Routes: add `concierge-<user>.milovonklis.cc → http://localhost:<port>` (the port setup printed),
+   and add that hostname to the Access app `ops-pc concierge`. The first user's route already exists.
+4. Linger: if setup printed `sudo loginctl enable-linger <you>`, run it.
+5. `ops-pc canvas login`, sign in to Canvas in the window, close it, then check with `ops-pc canvas probe`.
+6. `ops-pc email setup-client` and paste the planner's client id and secret. The redirect URI above must be on that
+   client, and gmail.readonly on its consent screen.
+7. `ops-pc email login <label>` for each of this user's mailboxes (for the owner: `school` and `personal`).
+8. The concierge's Access service token, if this user runs the concierge: `ops-pc concierge setup-token`
+   ([docs/tunnel.md](docs/tunnel.md)).
+9. Fill in `scholarships/criteria.md` and delete its TEMPLATE line. Until then the scout refuses to run.
+10. `ops-pc speech setup-key` with an ElevenLabs API key, if you want to trial the hosted voice.
+
+Machine-wide, once per PC (the first user): Kokoro (docker, [docs/tunnel.md](docs/tunnel.md)).
 
 ### Open owner blockers
 
+- `./install.sh --lane personal` has not been run on this PC yet (it also does `ops-pc timers install` and linger).
+- The concierge's AUD tag is not in `concierge.env` yet.
 - `scholarships/criteria.md` is still the template.
 - No ElevenLabs key yet (`ops-pc speech setup-key`).
-- No Access service token for the concierge's person-only actions (`ops-pc concierge setup-token`). Until then, answer_question and create_job reply "not set up".
-- The `concierge.<domain>` and `tts.<domain>` hostnames and their Access apps are not set up (docs/tunnel.md).
-- `ops-pc timers install` and `loginctl enable-linger` have not been run on the PC.
-- The hub does not serve conversation routes yet, so history is per PC, not shared between phone and website (a later hub part).
+- No Access service token for the concierge's person-only actions (`ops-pc concierge setup-token`). Until then,
+  answer_question and create_job reply "not set up".
+- The hub does not serve conversation routes yet, so history is per user, not shared between phone and website (a
+  later hub part).
 
 ## Tests
 
-`bash scripts/verify.sh` runs the typecheck and `node --test`; CI runs the same script. The tests use a fake Canvas (served pages, real Chromium), a fake hub that checks device signatures like the real one, a fake Google and Gmail, a stub `claude`, a fake `secret-tool`, fake Cloudflare Access keys (RS256 JWTs signed in the test), fake Kokoro and ElevenLabs servers and a fake `systemctl`. All fixtures are made up by hand. No real Canvas or mail content is in the repo.
+`bash scripts/verify.sh` runs the typecheck and `node --test`; CI runs the same script. The tests use a fake Canvas (served pages, real Chromium), a fake hub that checks device signatures like the real one, a fake Google and Gmail, a stub `claude`, a fake `secret-tool`, fake Cloudflare Access keys (RS256 JWTs signed in the test), fake Kokoro and ElevenLabs servers and a fake `systemctl` and `loginctl` (the setup tests run two users with their own temp HOMEs). All fixtures are made up by hand. No real Canvas or mail content is in the repo.
