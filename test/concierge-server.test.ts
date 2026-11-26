@@ -323,3 +323,49 @@ test("POST /speak: concurrent calls each get the audio of their own text and not
   const dir = join(paths(s0.env).stateDir, "speech");
   assert.deepEqual(existsSync(dir) ? readdirSync(dir) : [], []);
 });
+
+test("POST /speak: speech_engine picks the engine for that call; unknown is 400; the PC setting is the default", async () => {
+  const s0 = await setup();
+  const k = await fakeKokoro();
+  const seen: string[] = [];
+  const { createServer } = await import("node:http");
+  const eleven = createServer((req, res) => {
+    req.resume();
+    seen.push(String(req.headers["xi-api-key"]));
+    res.writeHead(200, { "content-type": "audio/mpeg" });
+    res.end("eleven-audio");
+  });
+  await new Promise<void>((r) => eleven.listen(0, "127.0.0.1", r));
+  closers.push(() => new Promise<void>((r) => { eleven.closeAllConnections(); eleven.close(() => r()); }));
+  const { secretStore } = await import("../src/common/secrets.ts");
+  const { paths } = await import("../src/common/paths.ts");
+  mkdirSync(paths(s0.env).configDir, { recursive: true });
+  const env = { ...s0.env, OPS_PC_KOKORO_URL: k.url, OPS_PC_ELEVENLABS_URL: `http://127.0.0.1:${(eleven.address() as { port: number }).port}` };
+  secretStore(env).set("elevenlabs-api-key", "k-123");
+  const s = await serve(env, s0.f);
+  const token = await jwt(s0.key, {});
+  const say = async (body: Record<string, unknown>) => post(s.url, "/speak", { text: "hi", ...body }, token);
+  assert.equal(Buffer.from(await (await say({})).arrayBuffer()).toString(), k.audio.toString(), "default is kokoro");
+  assert.equal(Buffer.from(await (await say({ speech_engine: "hosted" })).arrayBuffer()).toString(), "eleven-audio");
+  assert.equal(Buffer.from(await (await say({ speech_engine: "elevenlabs" })).arrayBuffer()).toString(), "eleven-audio");
+  assert.equal(Buffer.from(await (await say({ speech_engine: "kokoro" })).arrayBuffer()).toString(), k.audio.toString());
+  assert.deepEqual(seen, ["k-123", "k-123"]);
+  // An explicit engine beats the PC setting.
+  writeFileSync(join(paths(env).configDir, "speech.json"), JSON.stringify({ engine: "elevenlabs" }));
+  assert.equal(Buffer.from(await (await say({})).arrayBuffer()).toString(), "eleven-audio", "PC setting is the default");
+  assert.equal(Buffer.from(await (await say({ speech_engine: "kokoro" })).arrayBuffer()).toString(), k.audio.toString(), "explicit beats the setting");
+  seen.length = 0;
+  for (const bad of ["nope", 5, null, ""]) assert.equal((await say({ speech_engine: bad })).status, 400, String(bad));
+});
+
+test("concierge startup clears leftover audio in <state>/speech", async () => {
+  const s0 = await setup();
+  const { paths } = await import("../src/common/paths.ts");
+  const dir = join(paths(s0.env).stateDir, "speech");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "concierge-old.mp3"), "x");
+  writeFileSync(join(dir, "mine.mp3"), "x"); // saved by `ops-pc speech say`
+  await serve(s0.env, s0.f);
+  assert.equal(existsSync(join(dir, "concierge-old.mp3")), false);
+  assert.equal(existsSync(join(dir, "mine.mp3")), true);
+});
