@@ -233,3 +233,93 @@ test("AC-6.7 concierge setup-token stores the service token from stdin and never
   const bad = captureIo(s0.env, { stdin: async () => "only-one-line\n" });
   assert.equal(await main(["concierge", "setup-token"], bad), 2);
 });
+
+async function fakeKokoro(status = 200) {
+  const { createServer } = await import("node:http");
+  const audio = Buffer.from("ID3-fake-audio");
+  let hits = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    hits++;
+    res.writeHead(status, { "content-type": status === 200 ? "audio/mpeg" : "application/json" });
+    res.end(status === 200 ? audio : "{}");
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  closers.push(() => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }));
+  const port = (server.address() as { port: number }).port;
+  return { url: `http://127.0.0.1:${port}`, audio, hits: () => hits };
+}
+
+test("POST /speak: no token 401; a valid token gets the audio bytes and type; bad text 400", async () => {
+  const s0 = await setup();
+  const k = await fakeKokoro();
+  const s = await serve({ ...s0.env, OPS_PC_KOKORO_URL: k.url }, s0.f);
+  assert.equal((await post(s.url, "/speak", { text: "hi" })).status, 401);
+  assert.equal(k.hits(), 0);
+  const token = await jwt(s0.key, {});
+  const r = await post(s.url, "/speak", { text: "Which repo?" }, token);
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get("content-type"), "audio/mpeg");
+  assert.deepEqual(Buffer.from(await r.arrayBuffer()), k.audio);
+  const { paths } = await import("../src/common/paths.ts");
+  const spoken = join(paths(s0.env).stateDir, "speech");
+  assert.deepEqual(existsSync(spoken) ? (await import("node:fs")).readdirSync(spoken) : [], [], "the audio file is removed after the reply");
+  for (const body of [{}, { text: "" }, { text: "x".repeat(6000) }]) assert.equal((await post(s.url, "/speak", body, token)).status, 400);
+});
+
+test("POST /speak: the engine failing gives 503 speech_unavailable", async () => {
+  const s0 = await setup();
+  const k = await fakeKokoro(500);
+  const s = await serve({ ...s0.env, OPS_PC_KOKORO_URL: k.url }, s0.f);
+  const r = await post(s.url, "/speak", { text: "hi" }, await jwt(s0.key, {}));
+  assert.equal(r.status, 503);
+  assert.deepEqual(await r.json(), { error: "speech_unavailable" });
+});
+
+test("POST /message: a repeated message_id returns the stored reply and does not run the model again", async () => {
+  const s0 = await setup();
+  const s = await serve(s0.env, s0.f);
+  const token = await jwt(s0.key, {});
+  const body = { conversation_id: "c1", message_id: "m-1", text: "What needs to be done today?" };
+  const a = await post(s.url, "/message", body, token);
+  const first = (await a.json()) as { reply: string };
+  assert.equal(modelCalls(s0.claudeDir), 1);
+  const b = await post(s.url, "/message", body, token);
+  assert.equal(b.status, 200);
+  assert.deepEqual(await b.json(), first);
+  assert.equal(modelCalls(s0.claudeDir), 1);
+  await post(s.url, "/message", { ...body, message_id: "m-2" }, token);
+  assert.equal(modelCalls(s0.claudeDir), 2);
+  assert.equal((await post(s.url, "/message", { ...body, message_id: "../x" }, token)).status, 400);
+});
+
+test("POST /speak: concurrent calls each get the audio of their own text and nothing is left on disk", async () => {
+  const s0 = await setup();
+  const { createServer } = await import("node:http");
+  const { readdirSync } = await import("node:fs");
+  let inflight = 0;
+  let maxInflight = 0;
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    inflight++;
+    maxInflight = Math.max(maxInflight, inflight);
+    await new Promise((r) => setTimeout(r, 20));
+    inflight--;
+    res.writeHead(200, { "content-type": "audio/mpeg" });
+    res.end(`audio:${(JSON.parse(Buffer.concat(chunks).toString()) as { input: string }).input}`);
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  closers.push(() => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }));
+  const s = await serve({ ...s0.env, OPS_PC_KOKORO_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}` }, s0.f);
+  const token = await jwt(s0.key, {});
+  const rs = await Promise.all([1, 2, 3, 4].map((i) => post(s.url, "/speak", { text: `line ${i}` }, token)));
+  for (const [i, r] of rs.entries()) {
+    assert.equal(r.status, 200);
+    assert.equal(Buffer.from(await r.arrayBuffer()).toString(), `audio:line ${i + 1}`);
+  }
+  assert.equal(maxInflight, 1, "speech runs one at a time");
+  const { paths } = await import("../src/common/paths.ts");
+  const dir = join(paths(s0.env).stateDir, "speech");
+  assert.deepEqual(existsSync(dir) ? readdirSync(dir) : [], []);
+});

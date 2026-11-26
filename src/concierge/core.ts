@@ -329,3 +329,31 @@ async function attempt(name: string, fn: () => Promise<string | string[]>): Prom
     throw e;
   }
 }
+
+export const MESSAGE_ID = /^[A-Za-z0-9_-]{1,100}$/;
+const KEEP_IDS = 50;
+
+/** answer(), but a repeated message_id in the same conversation returns the stored reply without running again.
+ *  Call it inside the server's serial queue so two copies of one id cannot both run. */
+export async function answerOnce(env: Env, conversationId: string, messageId: string | undefined, text: string, f: typeof fetch = fetch): Promise<{ reply: string }> {
+  if (!messageId) return answer(env, conversationId, text, f);
+  const key = `ids:${conversationId}`;
+  const read = () => {
+    const store = openStore(paths(env).dbFile);
+    try {
+      return stored<[string, string][]>(store.getState(AGENT, key), []);
+    } finally {
+      store.close();
+    }
+  };
+  const seen = read().find(([id]) => id === messageId);
+  if (seen) return { reply: seen[1] };
+  const r = await answer(env, conversationId, text, f);
+  const store = openStore(paths(env).dbFile);
+  try {
+    store.setState(AGENT, key, JSON.stringify([...read().filter(([id]) => id !== messageId), [messageId, r.reply]].slice(-KEEP_IDS)));
+  } finally {
+    store.close();
+  }
+  return r;
+}

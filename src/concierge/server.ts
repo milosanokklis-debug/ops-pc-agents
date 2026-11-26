@@ -1,5 +1,6 @@
 // The concierge service: a loopback HTTP server that cloudflared exposes as concierge.<domain> behind Access.
-//   POST /message   {conversation_id, text} -> {reply}
+//   POST /message   {conversation_id, text, message_id?} -> {reply}   (a repeated message_id returns the stored reply)
+//   POST /speak     {text}                  -> audio bytes (the speech adapter's engine); 503 speech_unavailable
 //   POST /run/email {}                      -> {started: true}   (the website's "check email now")
 // Every request needs a valid Access JWT (see access.ts) before anything else happens; it binds 127.0.0.1 only.
 // Turns run one at a time, so two messages cannot race on a conversation's state.
@@ -8,10 +9,13 @@ import type { AddressInfo } from "node:net";
 import type { Env } from "../common/paths.ts";
 import { ModelError } from "../common/model.ts";
 import { accessConfig, accessVerifier } from "./access.ts";
-import { answer, CONVERSATION_ID, MAX_TEXT, startEmailNow } from "./core.ts";
+import { answerOnce, CONVERSATION_ID, MAX_TEXT, MESSAGE_ID, startEmailNow } from "./core.ts";
+import { speak } from "../speech/speech.ts";
+import { readFileSync, rmSync } from "node:fs";
 
 export const DEFAULT_PORT = 8788;
 const MAX_BODY = 64 * 1024;
+const MAX_SPEAK = 5000;
 
 export interface Running {
   url: string;
@@ -48,6 +52,14 @@ export async function startServer(env: Env, f: typeof fetch = fetch, port = Numb
     return p;
   };
 
+  // Speech has its own queue: slow audio never blocks chat, and two speak() calls never share a file name or the store.
+  let speechQueue: Promise<unknown> = Promise.resolve();
+  const speechSerial = <T>(fn: () => Promise<T>): Promise<T> => {
+    const p = speechQueue.then(fn, fn);
+    speechQueue = p.catch(() => {});
+    return p;
+  };
+
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const send = (status: number, body: unknown) => {
       res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
@@ -57,15 +69,37 @@ export async function startServer(env: Env, f: typeof fetch = fetch, port = Numb
       const token = req.headers["cf-access-jwt-assertion"];
       if (!(await verify(typeof token === "string" ? token : undefined))) return send(401, { error: "unauthorized" });
       const path = (req.url ?? "").split("?")[0];
-      if (req.method !== "POST" || (path !== "/message" && path !== "/run/email")) return send(404, { error: "not_found" });
+      if (req.method !== "POST" || (path !== "/message" && path !== "/run/email" && path !== "/speak")) return send(404, { error: "not_found" });
       const body = await readJson(req);
       if (path === "/run/email") {
         return startEmailNow(env) ? send(200, { started: true }) : send(500, { error: "systemctl --user start failed" });
       }
-      const { conversation_id: id, text } = body;
+      if (path === "/speak") {
+        const t = body.text;
+        if (typeof t !== "string" || !t.trim() || t.length > MAX_SPEAK) throw new BadRequest(`text must be 1 to ${MAX_SPEAK} characters`);
+        let audio: Buffer;
+        try {
+          // Speak, read and remove all inside the queue: the file never outlives its turn, so names cannot collide.
+          audio = await speechSerial(async () => {
+            const file = await speak(env, t, f);
+            try {
+              return readFileSync(file);
+            } finally {
+              rmSync(file, { force: true }); // the spoken text is not kept on disk
+            }
+          });
+        } catch (e) {
+          process.stderr.write(`concierge: speak failed: ${(e as Error).message}\n`); // never the text
+          return send(503, { error: "speech_unavailable" }); // the caller falls back to the browser's voice
+        }
+        res.writeHead(200, { "content-type": "audio/mpeg", "content-length": audio.length, "cache-control": "no-store" });
+        return res.end(audio);
+      }
+      const { conversation_id: id, text, message_id: mid } = body;
+      if (mid !== undefined && (typeof mid !== "string" || !MESSAGE_ID.test(mid))) throw new BadRequest("message_id must be 1 to 100 letters, digits, - or _");
       if (typeof id !== "string" || !CONVERSATION_ID.test(id)) throw new BadRequest("conversation_id must be 1 to 64 letters, digits, - or _");
       if (typeof text !== "string" || !text.trim() || text.length > MAX_TEXT) throw new BadRequest(`text must be 1 to ${MAX_TEXT} characters`);
-      const r = await serial(() => answer(env, id, text, f));
+      const r = await serial(() => answerOnce(env, id, mid as string | undefined, text, f));
       send(200, { reply: r.reply });
     } catch (e) {
       if (e instanceof BadRequest) return send(400, { error: "bad_request", detail: e.message });

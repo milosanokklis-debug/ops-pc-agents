@@ -102,5 +102,8 @@ Then `systemctl --user daemon-reload && systemctl --user enable --now ops-pc-con
   `curl -i -X POST http://127.0.0.1:8788/message` gets 401: the concierge refuses it too.
 - With the website's token:
   `curl -s -X POST https://concierge.<domain>/message -H "CF-Access-Client-Id: …" -H "CF-Access-Client-Secret: …" -H 'content-type: application/json' -d '{"conversation_id":"test","text":"What needs to be done today?"}'`
-  returns `{"reply": …}` listing today's open tasks.
+  returns `{"reply": …}` listing today's open tasks. An optional `message_id` makes a retry return the stored reply
+  instead of running again.
+- `POST /speak` with `{"text": "hello"}` (same headers) returns audio (`audio/mpeg`) from the engine chosen with
+  `ops-pc speech engine`; 503 `speech_unavailable` when the engine is down.
 - Stop the tunnel (`systemctl stop cloudflared` or the user unit) and run `ops-pc canvas run`: the feed still delivers.
