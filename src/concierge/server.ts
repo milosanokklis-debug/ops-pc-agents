@@ -78,16 +78,19 @@ export async function startServer(env: Env, f: typeof fetch = fetch, port = Numb
         const t = body.text;
         if (typeof t !== "string" || !t.trim() || t.length > MAX_SPEAK) throw new BadRequest(`text must be 1 to ${MAX_SPEAK} characters`);
         let audio: Buffer;
-        let file: string | null = null;
         try {
-          file = await speechSerial(() => speak(env, t, f));
-          audio = readFileSync(file);
+          // Speak, read and remove all inside the queue: the file never outlives its turn, so names cannot collide.
+          audio = await speechSerial(async () => {
+            const file = await speak(env, t, f);
+            try {
+              return readFileSync(file);
+            } finally {
+              rmSync(file, { force: true }); // the spoken text is not kept on disk
+            }
+          });
         } catch (e) {
           process.stderr.write(`concierge: speak failed: ${(e as Error).message}\n`); // never the text
           return send(503, { error: "speech_unavailable" }); // the caller falls back to the browser's voice
-        }
-        finally {
-          if (file) rmSync(file, { force: true }); // the spoken text is not kept on disk
         }
         res.writeHead(200, { "content-type": "audio/mpeg", "content-length": audio.length, "cache-control": "no-store" });
         return res.end(audio);

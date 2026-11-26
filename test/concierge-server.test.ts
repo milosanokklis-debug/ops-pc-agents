@@ -293,14 +293,33 @@ test("POST /message: a repeated message_id returns the stored reply and does not
   assert.equal((await post(s.url, "/message", { ...body, message_id: "../x" }, token)).status, 400);
 });
 
-test("POST /speak: concurrent calls each get their own audio and nothing is left on disk", async () => {
+test("POST /speak: concurrent calls each get the audio of their own text and nothing is left on disk", async () => {
   const s0 = await setup();
-  const k = await fakeKokoro();
-  const s = await serve({ ...s0.env, OPS_PC_KOKORO_URL: k.url }, s0.f);
+  const { createServer } = await import("node:http");
+  const { readdirSync } = await import("node:fs");
+  let inflight = 0;
+  let maxInflight = 0;
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    inflight++;
+    maxInflight = Math.max(maxInflight, inflight);
+    await new Promise((r) => setTimeout(r, 20));
+    inflight--;
+    res.writeHead(200, { "content-type": "audio/mpeg" });
+    res.end(`audio:${(JSON.parse(Buffer.concat(chunks).toString()) as { input: string }).input}`);
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  closers.push(() => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }));
+  const s = await serve({ ...s0.env, OPS_PC_KOKORO_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}` }, s0.f);
   const token = await jwt(s0.key, {});
   const rs = await Promise.all([1, 2, 3, 4].map((i) => post(s.url, "/speak", { text: `line ${i}` }, token)));
-  for (const r of rs) {
+  for (const [i, r] of rs.entries()) {
     assert.equal(r.status, 200);
-    assert.deepEqual(Buffer.from(await r.arrayBuffer()), k.audio);
+    assert.equal(Buffer.from(await r.arrayBuffer()).toString(), `audio:line ${i + 1}`);
   }
+  assert.equal(maxInflight, 1, "speech runs one at a time");
+  const { paths } = await import("../src/common/paths.ts");
+  const dir = join(paths(s0.env).stateDir, "speech");
+  assert.deepEqual(existsSync(dir) ? readdirSync(dir) : [], []);
 });
