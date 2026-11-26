@@ -59,7 +59,7 @@ function request(env: Env, e: Engine, text: string, key: string | null): Request
 }
 
 /** Speaks the text with the chosen engine and returns the saved audio file. Errors never carry the key. */
-export async function speak(env: Env, text: string, f: typeof fetch = fetch, override?: Engine): Promise<string> {
+export async function speak(env: Env, text: string, f: typeof fetch = fetch, override?: Engine, prefix = ""): Promise<string> {
   const e = override ?? engine(env);
   const key = e === "elevenlabs" ? secretStore(env).get(KEY_ACCOUNT) : null;
   if (e === "elevenlabs" && !key) throw new Error("no ElevenLabs key: run `ops-pc speech setup-key`");
@@ -88,7 +88,7 @@ export async function speak(env: Env, text: string, f: typeof fetch = fetch, ove
     const audio = Buffer.from(await res.arrayBuffer());
     const dir = join(paths(env).stateDir, "speech");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const file = join(dir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${e}.mp3`);
+    const file = join(dir, `${prefix}${new Date().toISOString().replace(/[:.]/g, "-")}-${e}.mp3`);
     writeFileSync(file, audio, { mode: 0o600 });
     last({ ok: true, file, bytes: audio.length });
     return file;

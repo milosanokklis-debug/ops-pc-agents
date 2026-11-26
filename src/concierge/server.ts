@@ -12,11 +12,12 @@ import { ModelError } from "../common/model.ts";
 import { accessConfig, accessVerifier } from "./access.ts";
 import { answerOnce, CONVERSATION_ID, MAX_TEXT, MESSAGE_ID, startEmailNow } from "./core.ts";
 import { engineFromName, speak } from "../speech/speech.ts";
-import { readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 
 export const DEFAULT_PORT = 8788;
 const MAX_BODY = 64 * 1024;
 const MAX_SPEAK = 5000;
+const SPEECH_PREFIX = "concierge-";
 
 export interface Running {
   url: string;
@@ -45,8 +46,10 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
 
 export async function startServer(env: Env, f: typeof fetch = fetch, port = Number(env.OPS_PC_CONCIERGE_PORT ?? DEFAULT_PORT)): Promise<Running> {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("OPS_PC_CONCIERGE_PORT must be a port number");
-  // Audio files are removed after each reply; a crash can leave one behind, so clear the folder at startup.
-  rmSync(join(paths(env).stateDir, "speech"), { recursive: true, force: true });
+  // Audio is removed after each reply; a crash can leave one behind, so clear the concierge's own files at startup
+  // (the prefix keeps files that `ops-pc speech say` saved there).
+  const speechDir = join(paths(env).stateDir, "speech");
+  if (existsSync(speechDir)) for (const n of readdirSync(speechDir)) if (n.startsWith(SPEECH_PREFIX)) rmSync(join(speechDir, n), { force: true });
   const verify = accessVerifier(accessConfig(env), f);
   let queue: Promise<unknown> = Promise.resolve();
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -87,7 +90,7 @@ export async function startServer(env: Env, f: typeof fetch = fetch, port = Numb
         try {
           // Speak, read and remove all inside the queue: the file never outlives its turn, so names cannot collide.
           audio = await speechSerial(async () => {
-            const file = await speak(env, t, f, asked);
+            const file = await speak(env, t, f, asked, SPEECH_PREFIX);
             try {
               return readFileSync(file);
             } finally {
