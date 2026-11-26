@@ -52,7 +52,7 @@ In the Zero Trust dashboard: Access → Applications → Add an application → 
 
 | Application | Hostname | Policies |
 |---|---|---|
-| ops-pc concierge | `concierge.<domain>` | Allow: emails = the owner's address. Service Auth: the service token `ops-hub-website` (step 4). |
+| ops-pc concierge | `concierge.<domain>` | Allow: emails = the owner's address. Service Auth: the service token `planner-concierge` (step 4). |
 | ops-pc tts | `tts.<domain>` | Same two policies. |
 
 After saving the concierge app, copy its **Application Audience (AUD) Tag** from the app's overview. The concierge
@@ -62,9 +62,10 @@ needs it.
 
 Access → Service credentials → Service Tokens → Create:
 
-- `ops-hub-website`: used by the website (and the phone app) to call `concierge.<domain>` and `tts.<domain>` without a
-  browser login. They send `CF-Access-Client-Id` and `CF-Access-Client-Secret`; Access turns them into the JWT the
-  concierge checks. Put it in the website's secrets, never in a repo.
+- `planner-concierge`: used by the website to call `concierge.<domain>` (and `tts.<domain>`) without a browser login.
+  It sends `CF-Access-Client-Id` and `CF-Access-Client-Secret`; Access turns them into the JWT the concierge checks.
+  Put it in the website's `.env` (`CONCIERGE_ACCESS_CLIENT_ID` and `_SECRET`), never in a repo. The website calls the
+  hub with its own, existing token `ops-hub-smoke`, not this one.
 - `ops-pc-concierge`: used by the concierge itself for the hub's person-only routes (create a job, answer a question).
   It must be allowed by the hub's Access app (`hub.<domain>`, a Service Auth policy for this token). Store it on the
   PC (the secret is shown once):
