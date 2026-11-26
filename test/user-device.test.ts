@@ -98,3 +98,15 @@ test("AC-1.3 the concierge's capture_task uses the configured lane", async () =>
   assert.ok(up, JSON.stringify(hub.requests));
   assert.equal(up.lane, "work");
 });
+
+test("AC-1.2 --lane=work is read like --lane work; --lane with no value exits 2", async () => {
+  const t = testEnv();
+  const r = await run(t.env, "device", "init", "--lane=work");
+  assert.equal(r.rc, 0, r.err);
+  assert.equal(deviceLane(t.env), "work");
+
+  const t2 = testEnv();
+  const r2 = await run(t2.env, "device", "init", "--lane");
+  assert.equal(r2.rc, 2);
+  assert.equal(loadPrivateKey(t2.env), null, "a refused init stored a key");
+});
