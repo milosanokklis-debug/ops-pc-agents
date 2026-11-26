@@ -10,7 +10,10 @@
 # --user-only adds a user to a PC that is already set up: the concierge gets the next free port and its own hostname.
 # --dry-run prints the plan and changes nothing.
 set -euo pipefail
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Only bash builtins here (no dirname/readlink), so it runs on a bare PATH.
+src="${BASH_SOURCE[0]}"
+case "$src" in */*) here="${src%/*}" ;; *) here=. ;; esac
+here="$(cd "$here" && pwd)"
 case "${1:-}" in -h|--help) sed -n '2,11p' "$0"; exit 0 ;; esac
 if [ ! -d "$here/node_modules" ]; then
   case " $* " in
@@ -19,4 +22,4 @@ if [ ! -d "$here/node_modules" ]; then
   echo "[npm] run: npm ci"
   (cd "$here" && npm ci --silent)
 fi
-exec "$here/bin/ops-pc" setup "$@"
+exec node --no-warnings=ExperimentalWarning "$here/src/cli.ts" setup "$@"
