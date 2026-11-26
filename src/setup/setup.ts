@@ -94,6 +94,8 @@ class Setup {
   todo = 0;
   failed: string[] = [];
   private unitsChanged = false;
+  /** The port saved before this run, so a running concierge is restarted when it changes. */
+  private portBefore: number | undefined;
 
   private readonly env: Env;
   private readonly a: Args;
@@ -122,9 +124,9 @@ class Setup {
       return true;
     }
     this.say(step, `run: ${cmd}`);
-    this.changes++;
     const ok = tool === "systemctl" ? systemctl(this.env, args).ok : probe(this.env, "loginctl", args).ok;
-    if (!ok) {
+    if (ok) this.changes++;
+    else {
       this.say(step, `failed: ${cmd}`);
       this.failed.push(step);
     }
@@ -205,6 +207,8 @@ class Setup {
       else this.owner("prereqs", `install ${missing.join(" ")} (machine-wide, once per PC), then run setup again`);
       if (!this.a.dry) throw new Stop(1, `missing ${missing.join(" ")}`);
     }
+    // The unit files quote PATH and the checkout path but escape only %.
+    if (/["\\\n]/.test(this.env.PATH ?? "") || /["\\\n]/.test(REPO)) throw new Stop(2, "PATH or the checkout path holds a quote, a backslash or a newline; fix it first");
     const home = this.env.HOME ?? "";
     if (home && !(REPO + "/").startsWith(home.replace(/\/?$/, "/"))) {
       this.say("checkout", `warn: ${REPO} is outside your home; a per-user setup runs from a checkout under ${home}`);
@@ -214,16 +218,27 @@ class Setup {
   /** Lane, concierge port and hostname in this user's config.json. A saved port and hostname are kept. */
   async config(): Promise<ConfigFile> {
     const cur = readConfig(this.env);
+    this.portBefore = cur.concierge_port;
     let port = this.a.port ?? cur.concierge_port;
-    if (port === undefined) {
-      if (!this.a.userOnly) port = DEFAULT_PORT;
-      else {
-        for (let p = FIRST_EXTRA_PORT; p <= LAST_EXTRA_PORT && port === undefined; p++) if (await portFree(p)) port = p;
-        if (port === undefined) throw new Stop(1, `no free port in ${FIRST_EXTRA_PORT}-${LAST_EXTRA_PORT}; pass --port <n>`);
+    if (port === undefined && !this.a.userOnly) {
+      port = DEFAULT_PORT;
+      if (!(await portFree(port))) {
+        this.say("config", `warn: 127.0.0.1:${port} is in use now; if that is not your own concierge, this PC is already set up: run setup with --user-only (or --port <n>)`);
       }
     }
+    if (port === undefined) {
+      // The scan starts at an offset from this user's uid, so two users on a PC (uids 1000, 1001, ...) start at
+      // different ports even when the other's concierge is not running yet; a bound port is skipped.
+      const span = LAST_EXTRA_PORT - FIRST_EXTRA_PORT + 1;
+      const start = (((process.getuid?.() ?? 1000) - 1000) % span + span) % span;
+      for (let i = 0; i < span && port === undefined; i++) {
+        const p = FIRST_EXTRA_PORT + ((start + i) % span);
+        if (await portFree(p)) port = p;
+      }
+      if (port === undefined) throw new Stop(1, `no free port in ${FIRST_EXTRA_PORT}-${LAST_EXTRA_PORT}; pass --port <n>`);
+    }
     // A DNS label: the user name without dots or underscores.
-    const label = deviceUser(this.env).replace(/[._]+/g, "-").replace(/^-+|-+$/g, "") || "user";
+    const label = deviceUser(this.env).replace(/[._]+/g, "-").slice(0, 50).replace(/^-+|-+$/g, "") || "user";
     const host = cur.concierge_host ?? (this.a.userOnly ? `concierge-${label}.${DOMAIN}` : OWNER_HOST);
     const next: ConfigFile = { ...cur, lane: this.a.lane, concierge_port: port, concierge_host: host };
     this.say("config", `lane ${this.a.lane}, concierge port ${port} (127.0.0.1), hostname ${host}`);
@@ -263,9 +278,13 @@ class Setup {
     );
   }
 
-  private writeUnits(step: string, us: Unit[]) {
+  /** Writes the units that differ; true when any did. */
+  private writeUnits(step: string, us: Unit[]): boolean {
     const dir = unitDir(this.env);
-    for (const u of us) this.unitsChanged = this.write(step, join(dir, u.name), u.text) || this.unitsChanged;
+    let wrote = false;
+    for (const u of us) wrote = this.write(step, join(dir, u.name), u.text) || wrote;
+    this.unitsChanged ||= wrote;
+    return wrote;
   }
 
   private reload(step: string) {
@@ -309,16 +328,20 @@ class Setup {
       ].join("\n");
       this.write("concierge", envFile, template, 0o600);
     }
-    this.writeUnits("concierge", [conciergeUnit(this.env, envFile)]);
+    const rewritten = this.writeUnits("concierge", [conciergeUnit(this.env, envFile)]);
     this.reload("concierge");
-    const vars = this.a.dry && !existsSync(envFile) ? {} : readEnvFile(envFile);
+    const vars = readEnvFile(envFile);
     if (!vars.OPS_PC_ACCESS_TEAM || !vars.OPS_PC_CONCIERGE_AUD) {
-      this.owner("concierge", `put the Access app's AUD tag in ${envFile} (OPS_PC_CONCIERGE_AUD=...), then run setup again`);
+      this.owner(
+        "concierge",
+        `in ${envFile}, check OPS_PC_ACCESS_TEAM (the Zero Trust team) and set OPS_PC_CONCIERGE_AUD to the Access app's AUD tag, then run setup again`,
+      );
       return;
     }
     this.say("concierge", `port ${cfg.concierge_port} on 127.0.0.1`);
-    if (this.enabled(CONCIERGE_UNIT)) this.say("concierge", `ok: ${CONCIERGE_UNIT} enabled`);
-    else this.change("concierge", "systemctl", ["enable", "--now", CONCIERGE_UNIT]);
+    if (!this.enabled(CONCIERGE_UNIT)) this.change("concierge", "systemctl", ["enable", "--now", CONCIERGE_UNIT]);
+    else if (rewritten || cfg.concierge_port !== this.portBefore) this.change("concierge", "systemctl", ["try-restart", CONCIERGE_UNIT]);
+    else this.say("concierge", `ok: ${CONCIERGE_UNIT} enabled`);
   }
 
   /** Linger, so this user's timers and concierge run while they are logged out. */
@@ -329,10 +352,13 @@ class Setup {
       this.say("linger", `ok: on for ${user}`);
       return;
     }
-    if (!this.change("linger", "loginctl", ["enable-linger", user])) {
-      this.failed.pop();
-      this.owner("linger", `sudo loginctl enable-linger ${user}`);
+    if (this.a.dry) {
+      this.say("linger", `would run: loginctl enable-linger ${user}`);
+      return;
     }
+    this.say("linger", `run: loginctl enable-linger ${user}`);
+    if (probe(this.env, "loginctl", ["enable-linger", user]).ok) this.changes++;
+    else this.owner("linger", `sudo loginctl enable-linger ${user} (it asked for a password)`);
   }
 
   /** The concierge's public hostname: a route on this PC's dashboard-managed tunnel. */
@@ -386,7 +412,8 @@ function readEnvFile(file: string): Record<string, string> {
 }
 
 function probe(env: Env, tool: string, args: string[]): { ok: boolean; out: string } {
-  const r = spawnSync(tool, args, { env: env as NodeJS.ProcessEnv, encoding: "utf8" });
+  // A timeout: loginctl can wait on a polkit prompt.
+  const r = spawnSync(tool, args, { env: env as NodeJS.ProcessEnv, encoding: "utf8", timeout: 30_000 });
   return { ok: !r.error && r.status === 0, out: r.stdout ?? "" };
 }
 
