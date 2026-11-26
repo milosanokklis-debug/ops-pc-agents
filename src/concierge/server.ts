@@ -52,6 +52,14 @@ export async function startServer(env: Env, f: typeof fetch = fetch, port = Numb
     return p;
   };
 
+  // Speech has its own queue: slow audio never blocks chat, and two speak() calls never share a file name or the store.
+  let speechQueue: Promise<unknown> = Promise.resolve();
+  const speechSerial = <T>(fn: () => Promise<T>): Promise<T> => {
+    const p = speechQueue.then(fn, fn);
+    speechQueue = p.catch(() => {});
+    return p;
+  };
+
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const send = (status: number, body: unknown) => {
       res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
@@ -72,7 +80,7 @@ export async function startServer(env: Env, f: typeof fetch = fetch, port = Numb
         let audio: Buffer;
         let file: string | null = null;
         try {
-          file = await speak(env, t, f); // not in the chat queue: it shares no conversation state
+          file = await speechSerial(() => speak(env, t, f));
           audio = readFileSync(file);
         } catch (e) {
           process.stderr.write(`concierge: speak failed: ${(e as Error).message}\n`); // never the text

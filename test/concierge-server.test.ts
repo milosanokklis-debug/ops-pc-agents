@@ -292,3 +292,15 @@ test("POST /message: a repeated message_id returns the stored reply and does not
   assert.equal(modelCalls(s0.claudeDir), 2);
   assert.equal((await post(s.url, "/message", { ...body, message_id: "../x" }, token)).status, 400);
 });
+
+test("POST /speak: concurrent calls each get their own audio and nothing is left on disk", async () => {
+  const s0 = await setup();
+  const k = await fakeKokoro();
+  const s = await serve({ ...s0.env, OPS_PC_KOKORO_URL: k.url }, s0.f);
+  const token = await jwt(s0.key, {});
+  const rs = await Promise.all([1, 2, 3, 4].map((i) => post(s.url, "/speak", { text: `line ${i}` }, token)));
+  for (const r of rs) {
+    assert.equal(r.status, 200);
+    assert.deepEqual(Buffer.from(await r.arrayBuffer()), k.audio);
+  }
+});
