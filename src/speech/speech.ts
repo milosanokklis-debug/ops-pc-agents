@@ -37,6 +37,12 @@ export function engine(env: Env): Engine {
   return (ENGINES as readonly string[]).includes(e ?? "") ? (e as Engine) : "kokoro";
 }
 
+/** The website's names: `hosted` is the hosted voice (ElevenLabs). null for anything else. */
+export function engineFromName(v: unknown): Engine | null {
+  if (v === "hosted") return "elevenlabs";
+  return typeof v === "string" && (ENGINES as readonly string[]).includes(v) ? (v as Engine) : null;
+}
+
 interface Request {
   url: string;
   headers: Record<string, string>;
@@ -53,8 +59,8 @@ function request(env: Env, e: Engine, text: string, key: string | null): Request
 }
 
 /** Speaks the text with the chosen engine and returns the saved audio file. Errors never carry the key. */
-export async function speak(env: Env, text: string, f: typeof fetch = fetch): Promise<string> {
-  const e = engine(env);
+export async function speak(env: Env, text: string, f: typeof fetch = fetch, override?: Engine): Promise<string> {
+  const e = override ?? engine(env);
   const key = e === "elevenlabs" ? secretStore(env).get(KEY_ACCOUNT) : null;
   if (e === "elevenlabs" && !key) throw new Error("no ElevenLabs key: run `ops-pc speech setup-key`");
   const r = request(env, e, text, key);

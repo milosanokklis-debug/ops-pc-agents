@@ -1,16 +1,17 @@
 // The concierge service: a loopback HTTP server that cloudflared exposes as concierge.<domain> behind Access.
 //   POST /message   {conversation_id, text, message_id?} -> {reply}   (a repeated message_id returns the stored reply)
-//   POST /speak     {text}                  -> audio bytes (the speech adapter's engine); 503 speech_unavailable
+//   POST /speak     {text, speech_engine?}               -> audio bytes (the speech adapter's engine); 503 speech_unavailable
 //   POST /run/email {}                      -> {started: true}   (the website's "check email now")
 // Every request needs a valid Access JWT (see access.ts) before anything else happens; it binds 127.0.0.1 only.
 // Turns run one at a time, so two messages cannot race on a conversation's state.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { Env } from "../common/paths.ts";
+import { paths, type Env } from "../common/paths.ts";
+import { join } from "node:path";
 import { ModelError } from "../common/model.ts";
 import { accessConfig, accessVerifier } from "./access.ts";
 import { answerOnce, CONVERSATION_ID, MAX_TEXT, MESSAGE_ID, startEmailNow } from "./core.ts";
-import { speak } from "../speech/speech.ts";
+import { engineFromName, speak } from "../speech/speech.ts";
 import { readFileSync, rmSync } from "node:fs";
 
 export const DEFAULT_PORT = 8788;
@@ -44,6 +45,8 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
 
 export async function startServer(env: Env, f: typeof fetch = fetch, port = Number(env.OPS_PC_CONCIERGE_PORT ?? DEFAULT_PORT)): Promise<Running> {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("OPS_PC_CONCIERGE_PORT must be a port number");
+  // Audio files are removed after each reply; a crash can leave one behind, so clear the folder at startup.
+  rmSync(join(paths(env).stateDir, "speech"), { recursive: true, force: true });
   const verify = accessVerifier(accessConfig(env), f);
   let queue: Promise<unknown> = Promise.resolve();
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -77,11 +80,14 @@ export async function startServer(env: Env, f: typeof fetch = fetch, port = Numb
       if (path === "/speak") {
         const t = body.text;
         if (typeof t !== "string" || !t.trim() || t.length > MAX_SPEAK) throw new BadRequest(`text must be 1 to ${MAX_SPEAK} characters`);
+        // speech_engine (the website's setting) wins for this call; without it the PC's `ops-pc speech engine` setting.
+        const asked = body.speech_engine === undefined ? undefined : engineFromName(body.speech_engine);
+        if (asked === null) throw new BadRequest("speech_engine must be kokoro, elevenlabs or hosted");
         let audio: Buffer;
         try {
           // Speak, read and remove all inside the queue: the file never outlives its turn, so names cannot collide.
           audio = await speechSerial(async () => {
-            const file = await speak(env, t, f);
+            const file = await speak(env, t, f, asked);
             try {
               return readFileSync(file);
             } finally {
