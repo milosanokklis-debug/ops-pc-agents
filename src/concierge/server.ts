@@ -11,7 +11,7 @@ import { ModelError } from "../common/model.ts";
 import { accessConfig, accessVerifier } from "./access.ts";
 import { answerOnce, CONVERSATION_ID, MAX_TEXT, MESSAGE_ID, startEmailNow } from "./core.ts";
 import { speak } from "../speech/speech.ts";
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 
 export const DEFAULT_PORT = 8788;
 const MAX_BODY = 64 * 1024;
@@ -70,10 +70,16 @@ export async function startServer(env: Env, f: typeof fetch = fetch, port = Numb
         const t = body.text;
         if (typeof t !== "string" || !t.trim() || t.length > MAX_SPEAK) throw new BadRequest(`text must be 1 to ${MAX_SPEAK} characters`);
         let audio: Buffer;
+        let file: string | null = null;
         try {
-          audio = readFileSync(await serial(() => speak(env, t, f)));
-        } catch {
+          file = await speak(env, t, f); // not in the chat queue: it shares no conversation state
+          audio = readFileSync(file);
+        } catch (e) {
+          process.stderr.write(`concierge: speak failed: ${(e as Error).message}\n`); // never the text
           return send(503, { error: "speech_unavailable" }); // the caller falls back to the browser's voice
+        }
+        finally {
+          if (file) rmSync(file, { force: true }); // the spoken text is not kept on disk
         }
         res.writeHead(200, { "content-type": "audio/mpeg", "content-length": audio.length, "cache-control": "no-store" });
         return res.end(audio);

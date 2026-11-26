@@ -261,6 +261,9 @@ test("POST /speak: no token 401; a valid token gets the audio bytes and type; ba
   assert.equal(r.status, 200);
   assert.equal(r.headers.get("content-type"), "audio/mpeg");
   assert.deepEqual(Buffer.from(await r.arrayBuffer()), k.audio);
+  const { paths } = await import("../src/common/paths.ts");
+  const spoken = join(paths(s0.env).stateDir, "speech");
+  assert.deepEqual(existsSync(spoken) ? (await import("node:fs")).readdirSync(spoken) : [], [], "the audio file is removed after the reply");
   for (const body of [{}, { text: "" }, { text: "x".repeat(6000) }]) assert.equal((await post(s.url, "/speak", body, token)).status, 400);
 });
 
