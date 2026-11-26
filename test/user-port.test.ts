@@ -63,6 +63,12 @@ test("AC-2.1 a broken config.json or a bad configured port is a clear error nami
   assert.equal(await main(["concierge", "status"], io2), 1);
   assert.match(io2.errors.join("\n"), /concierge_port/);
 
+  for (const bad of [true, "", "12abc"]) {
+    writeConfig(t.env, { concierge_port: bad });
+    const io3 = captureIo(t.env);
+    assert.equal(await main(["concierge", "status"], io3), 1, JSON.stringify(bad));
+  }
+
   writeConfig(t.env, { concierge_port: 8790 });
   assert.equal(await statusPort({ ...t.env, OPS_PC_CONCIERGE_PORT: "" }), "port: 127.0.0.1:8790");
 });
