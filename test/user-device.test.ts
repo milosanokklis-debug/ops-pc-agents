@@ -5,11 +5,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { main } from "../src/cli.ts";
 import { deliver } from "../src/common/deliver.ts";
-import * as device from "../src/common/device.ts";
-const { loadPrivateKey, publicKeyOf, setDevice } = device;
-/** Looked up at call time, so a missing export fails an assertion, not the import. */
-const deviceLane = (env: Record<string, string | undefined>): unknown =>
-  (device as unknown as { deviceLane?: (e: typeof env) => unknown }).deviceLane?.(env);
+import { deviceLane, loadPrivateKey, publicKeyOf, setDevice } from "../src/common/device.ts";
 import { openStore } from "../src/common/store.ts";
 import { startFakeHub, type FakeHub } from "./helpers/fake-hub.ts";
 import { testEnv, captureIo } from "./helpers/env.ts";
@@ -109,4 +105,11 @@ test("AC-1.2 --lane=work is read like --lane work; --lane with no value exits 2"
   const r2 = await run(t2.env, "device", "init", "--lane");
   assert.equal(r2.rc, 2);
   assert.equal(loadPrivateKey(t2.env), null, "a refused init stored a key");
+});
+
+test("AC-1.2 an unknown lane in config.json is an error naming config.json, not a silent personal", async () => {
+  const t = testEnv();
+  mkdirSync(join(t.env.OPS_PC_HOME!, "config"), { recursive: true });
+  writeFileSync(join(t.env.OPS_PC_HOME!, "config", "config.json"), JSON.stringify({ lane: "Work" }));
+  assert.throws(() => deviceLane(t.env), /config\.json/);
 });
