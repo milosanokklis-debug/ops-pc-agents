@@ -14,6 +14,11 @@ import { answerOnce, CONVERSATION_ID, MAX_TEXT, MESSAGE_ID, startEmailNow } from
 import { engineFromName, speak } from "../speech/speech.ts";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 
+/** One line, with long unbroken token-like runs (sk-..., base64, hex) replaced. */
+function scrub(message: string): string {
+  return message.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/[A-Za-z0-9_\-.=+]{24,}/g, "[removed]").slice(0, 300);
+}
+
 export const DEFAULT_PORT = 8788;
 const MAX_BODY = 64 * 1024;
 const MAX_SPEAK = 5000;
@@ -116,7 +121,11 @@ export async function startServer(env: Env, f: typeof fetch = fetch, port = Numb
       send(200, { reply: r.reply });
     } catch (e) {
       if (e instanceof BadRequest) return send(400, { error: "bad_request", detail: e.message });
-      if (e instanceof ModelError) return send(502, { error: "model_failed" });
+      if (e instanceof ModelError) {
+        // The reason for journalctl; a ModelError holds no secrets, and anything token-like is stripped anyway.
+        process.stderr.write(`concierge: model failed: ${scrub(e.message)}\n`);
+        return send(502, { error: "model_failed" });
+      }
       // The message only, never headers or the token.
       process.stderr.write(`concierge: ${(e as Error).message}\n`);
       send(500, { error: "internal" });

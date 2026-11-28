@@ -1,4 +1,5 @@
 // `ops-pc concierge ask [--print] [--conversation <id>] <text> | serve | status | setup-token`.
+import { subscriptionToken, tokenFilePath } from "../common/model.ts";
 import type { Io } from "../common/io.ts";
 import { paths } from "../common/paths.ts";
 import { openStore } from "../common/store.ts";
@@ -49,6 +50,17 @@ async function serve(io: Io): Promise<number> {
   return 0;
 }
 
+/** Where the Claude token for `claude -p` comes from. Never the value. */
+function claudeTokenLine(env: Io["env"]): string {
+  try {
+    const t = subscriptionToken(env);
+    if (!t) return `not found (keyring, CLAUDE_CODE_OAUTH_TOKEN or ${tokenFilePath(env)})`;
+    return t.source === "file" ? `file ${tokenFilePath(env)}` : t.source === "env" ? "env CLAUDE_CODE_OAUTH_TOKEN" : "keyring";
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
 function status(io: Io): number {
   const env = io.env;
   const store = openStore(paths(env).dbFile);
@@ -60,6 +72,7 @@ function status(io: Io): number {
     io.out(`conversations: ${conversations}`);
     io.out(`sends pending: ${pending.length}${pending[0]?.last_error ? ` (last error: ${pending[0].last_error.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").slice(0, 200)})` : ""}`);
     io.out(`access token: ${s.get(ACCESS_ID) && s.get(ACCESS_SECRET) ? "set" : "not set (`ops-pc concierge setup-token`)"}`);
+    io.out(`claude token: ${claudeTokenLine(env)}`);
     io.out(`access team: ${env.OPS_PC_ACCESS_TEAM || "not set (OPS_PC_ACCESS_TEAM)"}`);
     io.out(`access aud: ${env.OPS_PC_CONCIERGE_AUD || "not set (OPS_PC_CONCIERGE_AUD)"}`);
     io.out(`port: 127.0.0.1:${env.OPS_PC_CONCIERGE_PORT || DEFAULT_PORT}`);
