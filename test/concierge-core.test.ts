@@ -36,7 +36,8 @@ async function setup() {
     if (method === "GET" && path.startsWith("/d/v1/schedule?")) return [200, { blocks: [] }];
     if (method === "POST" && /^\/d\/v1\/tasks\/[^/]+\/progress$/.test(path)) return [200, { id: path.split("/")[4], status: "done" }];
     if (method === "POST" && path === "/d/v1/proposals") return [200, { id: "p-1", state: "pending" }];
-    if (method === "POST" && path === "/v1/jobs") return [200, { id: "j-1", state: "ready" }];
+    if (method === "POST" && path === "/v1/jobs") return [200, { id: "j-1", state: "draft", flow: "v3" }];
+    if (method === "POST" && path === "/v1/jobs/j-1/submit") return [200, { id: "j-1", state: "qualifying", flow: "v3" }];
     if (method === "POST" && path.startsWith("/v1/questions/")) return [200, { id: "j-2" }];
     return null;
   };
@@ -310,4 +311,73 @@ test("AC-7.2 OPS_PC_GITHUB_OWNERS lists the accounts that are allowed", async ()
   reply(claudeDir, 1, "Ready.", [{ name: "create_job", args: { repo: "work-org/api", path: ".", title: "Fix it", prompt: "Do it." } }]);
   const r = await ask({ ...env, OPS_PC_GITHUB_OWNERS: "work-org, milosanokklis-debug" }, "c1", "start a job");
   assert.match(r.out, /\(api, /);
+});
+
+/** Runs fn while collecting what is written to stderr. */
+async function stderrOf(fn: () => Promise<void>): Promise<string> {
+  const orig = process.stderr.write;
+  let out = "";
+  process.stderr.write = ((c: string | Uint8Array) => { out += String(c); return true; }) as typeof process.stderr.write;
+  try { await fn(); } finally { process.stderr.write = orig; }
+  return out;
+}
+async function confirmJob(env: Record<string, string | undefined>, claudeDir: string, args: Record<string, unknown> = {}) {
+  reply(claudeDir, 1, "I can start that job.", [{ name: "create_job", args: { repo: "ops-hub", path: ".", title: "Fix the flaky test", prompt: "Secret-ish prompt text.", ...args } }]);
+  await ask(env, "c1", "start a job");
+  let r!: Awaited<ReturnType<typeof ask>>;
+  const err = await stderrOf(async () => { r = await ask(env, "c1", "yes"); });
+  return { r, err };
+}
+
+test("AC-1.1 a confirmed create_job sends flow v3 and submits it, so it lands in qualifying", async () => {
+  const { t, hub, env, claudeDir } = await setup();
+  setAccessToken(t.env);
+  const { r } = await confirmJob(env, claudeDir);
+  const reqs = hub.requests.filter((q) => q.path.startsWith("/v1/jobs"));
+  assert.equal((reqs[0].body as Record<string, unknown>).flow, "v3");
+  assert.equal(reqs[1]?.path, "/v1/jobs/j-1/submit");
+  assert.equal(reqs[1]?.method, "POST");
+  assert.match(r.out, /j-1/);
+  assert.match(r.out, /qualif|queued|picked up|started/i);
+});
+
+test("AC-1.2 every create_job outcome is logged to stderr without the prompt or secrets", async () => {
+  const { t, hub, env, claudeDir } = await setup();
+  setAccessToken(t.env);
+  const { err } = await confirmJob(env, claudeDir, { lane: "work" });
+  assert.match(err, /create_job/);
+  assert.match(err, /j-1/);
+  assert.match(err, /ops-hub/);
+  assert.match(err, /work/);
+  assert.doesNotMatch(err, /Secret-ish|test-client-secret/);
+
+  const t2 = await setup();
+  setAccessToken(t2.t.env);
+  t2.hub.route = (m, p) => (m === "POST" && p === "/v1/jobs" ? [409, { error: "conflict", detail: "busy" }] : null);
+  const bad = await confirmJob(t2.env, t2.claudeDir);
+  assert.match(bad.err, /create_job/);
+  assert.match(bad.err, /409/);
+  assert.doesNotMatch(bad.err, /Secret-ish/);
+  void hub;
+});
+
+test("AC-1.3 a hub refusal is told to the owner clearly and the job is not claimed as started", async () => {
+  const { t, hub, env, claudeDir } = await setup();
+  setAccessToken(t.env);
+  hub.route = (m, p) => (m === "POST" && p === "/v1/jobs" ? [400, { error: "bad_request", detail: "repo unknown" }] : null);
+  const { r } = await confirmJob(env, claudeDir);
+  assert.match(r.out, /Could not create job/i);
+  assert.match(r.out, /400/);
+  assert.doesNotMatch(r.out, /Job started/);
+});
+
+test("AC-1.4 when submit fails the owner is told the job exists as a draft and is not running", async () => {
+  const { t, hub, env, claudeDir } = await setup();
+  setAccessToken(t.env);
+  hub.route = (m, p) => (m === "POST" && p === "/v1/jobs" ? [200, { id: "j-9", state: "draft", flow: "v3" }] : m === "POST" && p === "/v1/jobs/j-9/submit" ? [409, { error: "bad_state", detail: "no" }] : null);
+  const { r, err } = await confirmJob(env, claudeDir);
+  assert.match(r.out, /j-9/);
+  assert.match(r.out, /draft/i);
+  assert.match(r.out, /not (started|running|submitted)/i);
+  assert.match(err, /j-9/);
 });
