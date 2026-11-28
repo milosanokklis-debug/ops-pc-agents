@@ -101,7 +101,7 @@ On a new work PC, the first user runs it without `--user-only`. Then the owner s
 | `ops-pc concierge ask [--conversation <id>] <text>` | One concierge turn without the server. Reads and writes the hub like the service does. |
 | `ops-pc concierge ask --print ...` | Same, but only reads the hub: no hub writes, no held job, no history, no email start. |
 | `ops-pc concierge serve` | Starts the service on this user's port (`127.0.0.1:8788` for the first user). Refuses to start without `OPS_PC_ACCESS_TEAM` and `OPS_PC_CONCIERGE_AUD`. |
-| `ops-pc concierge status` | History mode, conversations, pending sends, whether the Access service token is set, Access settings, port. Never calls the hub. |
+| `ops-pc concierge status` | History mode, conversations, pending sends, whether the Access service token is set, where the Claude token comes from, Access settings, port. Never calls the hub. |
 | `ops-pc concierge setup-token` | Reads an Access service token (client id and secret, two lines on stdin) into the keychain. Never prints it. |
 | `ops-pc speech say --print <text>` | Prints the engine, URL and body it would send. Sends nothing. |
 | `ops-pc speech say <text>` | Speaks with the chosen engine and saves the audio to `~/.local/share/ops-pc-agents/speech/`. |
@@ -184,7 +184,7 @@ claude -p --model sonnet --output-format json --json-schema <schema> --no-sessio
 
 The prompt goes on stdin, and the answer is the result's `structured_output`, checked by a validator.
 
-The child's environment has every `ANTHROPIC_*` and `CLAUDE_CODE_USE_*` variable removed. If the keychain holds a subscription token (secret-tool service `claude-code`, account `oauth-token`), it is passed to the child as `CLAUDE_CODE_OAUTH_TOKEN`. Otherwise the child uses the interactive Claude Code login.
+The child's environment has every `ANTHROPIC_*` and `CLAUDE_CODE_USE_*` variable removed. The subscription token is looked up in this order and passed to the child only as `CLAUDE_CODE_OAUTH_TOKEN` (env, never argv): (1) the keychain (secret-tool service `claude-code`, account `oauth-token`; the lookup gives up after 5 s; `OPS_PC_KEYRING_TIMEOUT_MS` changes that), (2) the `CLAUDE_CODE_OAUTH_TOKEN` variable, (3) the file `${XDG_CONFIG_HOME:-~/.config}/ops/claude-token`, the raw token on one line, which ops-controller's setup.sh writes on a PC with no keyring. A token file readable by group or others is refused (`chmod 600` it). With none, the child uses the interactive Claude Code login. `ops-pc concierge status` prints a `claude token:` line saying which store it found, never the value. When a model call fails, the concierge answers 502 `model_failed` and logs `concierge: model failed: <reason>` to stderr (`journalctl --user -u ops-pc-concierge`).
 
 The child has no tools and no MCP servers, because the mail and page text it reads is untrusted. Validator messages are never passed on, since they can quote model output.
 
@@ -219,6 +219,7 @@ How each feed uses the model:
 | `OPS_PC_CONCIERGE_PORT`, `OPS_PC_CONCIERGE_MODEL` | config.json `concierge_port` (set by setup), else 8788; `sonnet` (any haiku model falls back to sonnet) |
 | `OPS_PC_ACCESS_TEAM`, `OPS_PC_CONCIERGE_AUD` in the service | from `~/.config/ops-pc-agents/concierge.env` (setup makes it) |
 | `OPS_PC_PERSON_URL` | the hub URL (where the concierge sends person-only calls with the service token) |
+| `OPS_PC_GITHUB_OWNERS` | comma list of GitHub accounts a concierge job may name (default `milosanokklis-debug`). `create_job` accepts `name`, `owner/name` or a `github.com` URL and sends the bare repo name; any other owner is refused |
 | `OPS_PC_KOKORO_URL`, `OPS_PC_ELEVENLABS_URL` | `http://127.0.0.1:8880`, `https://api.elevenlabs.io` |
 
 ## Owner steps (per user)

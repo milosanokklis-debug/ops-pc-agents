@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import { runModel, ModelError } from "../src/common/model.ts";
 import { testEnv } from "./helpers/env.ts";
@@ -92,4 +92,76 @@ test("AC-4.4 a validator that quotes its input does not leak it into the ModelEr
     assert.ok(!(e as Error).message.includes("PROMPT-MARKER"), (e as Error).message);
     return true;
   });
+});
+
+const TOKEN_FILE_VALUE = "file-oauth-token-VALUE";
+function tokenFile(t: { env: Record<string, string | undefined> }, mode: number) {
+  const dir = join(t.env.HOME!, ".config", "ops");
+  mkdirSync(dir, { recursive: true });
+  const f = join(dir, "claude-token");
+  writeFileSync(f, TOKEN_FILE_VALUE + "\n");
+  chmodSync(f, mode);
+  return f;
+}
+
+test("AC-1.1 secret-tool exits 1 and a 0600 token file: the child gets the file token in env, not argv", async () => {
+  const { t, dir, env } = setup();
+  tokenFile(t, 0o600);
+  await runModel({ prompt: PROMPT, schema: SCHEMA, validate }, env);
+  assert.match(readFileSync(join(dir, "env"), "utf8"), new RegExp(`^CLAUDE_CODE_OAUTH_TOKEN=${TOKEN_FILE_VALUE}$`, "m"));
+  assert.ok(!readFileSync(join(dir, "argv"), "utf8").includes(TOKEN_FILE_VALUE));
+});
+
+test("AC-1.1 XDG_CONFIG_HOME moves the token file", async () => {
+  const { t, dir, env } = setup();
+  const xdg = join(t.root, "xdg");
+  mkdirSync(join(xdg, "ops"), { recursive: true });
+  writeFileSync(join(xdg, "ops", "claude-token"), "xdg-token\n", { mode: 0o600 });
+  await runModel({ prompt: PROMPT, schema: SCHEMA, validate }, { ...env, XDG_CONFIG_HOME: xdg });
+  assert.match(readFileSync(join(dir, "env"), "utf8"), /^CLAUDE_CODE_OAUTH_TOKEN=xdg-token$/m);
+});
+
+test("AC-1.2 a secret-tool that hangs does not block: the file token is used after the timeout", async () => {
+  const { t, dir, env } = setup();
+  tokenFile(t, 0o600);
+  const hang = join(t.root, "hangbin");
+  mkdirSync(hang);
+  writeFileSync(join(hang, "secret-tool"), "#!/usr/bin/env bash\nexec sleep 30\n", { mode: 0o755 });
+  const started = Date.now();
+  await runModel({ prompt: PROMPT, schema: SCHEMA, validate }, { ...env, PATH: `${hang}:${t.env.PATH}`, OPS_PC_KEYRING_TIMEOUT_MS: "300" });
+  assert.ok(Date.now() - started < 10_000);
+  assert.match(readFileSync(join(dir, "env"), "utf8"), new RegExp(`^CLAUDE_CODE_OAUTH_TOKEN=${TOKEN_FILE_VALUE}$`, "m"));
+});
+
+test("AC-1.3 a token file readable by group or others is refused with a clear error and no token is used", async () => {
+  const { t, dir, env } = setup();
+  const f = tokenFile(t, 0o644);
+  await assert.rejects(runModel({ prompt: PROMPT, schema: SCHEMA, validate }, env), (e: unknown) => {
+    assert.ok(e instanceof ModelError, String(e));
+    const m = (e as Error).message;
+    assert.ok(m.includes(f) && /chmod 600/.test(m), m);
+    assert.ok(!m.includes(TOKEN_FILE_VALUE));
+    return true;
+  });
+  let childEnv = "";
+  try { childEnv = readFileSync(join(dir, "env"), "utf8"); } catch { /* child never started */ }
+  assert.ok(!childEnv.includes(TOKEN_FILE_VALUE));
+});
+
+test("AC-1.4 the env token is used when there is no keyring token; the keyring beats env and file", async () => {
+  const a = setup();
+  await runModel({ prompt: PROMPT, schema: SCHEMA, validate }, { ...a.env, CLAUDE_CODE_OAUTH_TOKEN: "env-token" });
+  assert.match(readFileSync(join(a.dir, "env"), "utf8"), /^CLAUDE_CODE_OAUTH_TOKEN=env-token$/m);
+
+  const b = setup();
+  tokenFile(b.t, 0o600);
+  await runModel({ prompt: PROMPT, schema: SCHEMA, validate }, { ...b.env, CLAUDE_CODE_OAUTH_TOKEN: "env-token" });
+  assert.match(readFileSync(join(b.dir, "env"), "utf8"), /^CLAUDE_CODE_OAUTH_TOKEN=env-token$/m, "env beats file");
+
+  const c = setup();
+  tokenFile(c.t, 0o600);
+  mkdirSync(join(c.t.secretDir, "store"), { recursive: true });
+  writeFileSync(join(c.t.secretDir, "store", "service=claude-code;account=oauth-token;"), "keyring-token");
+  await runModel({ prompt: PROMPT, schema: SCHEMA, validate }, { ...c.env, CLAUDE_CODE_OAUTH_TOKEN: "env-token" });
+  assert.match(readFileSync(join(c.dir, "env"), "utf8"), /^CLAUDE_CODE_OAUTH_TOKEN=keyring-token$/m);
 });

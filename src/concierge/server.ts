@@ -45,6 +45,11 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   throw new BadRequest("body must be a JSON object");
 }
 
+/** One line, with long unbroken token-like runs (sk-..., base64, hex) replaced. */
+function scrub(message: string): string {
+  return message.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/[A-Za-z0-9_\-.=+]{24,}/g, "[removed]").slice(0, 300);
+}
+
 /** This user's concierge port: OPS_PC_CONCIERGE_PORT, else config.json concierge_port (set by setup), else 8788. */
 export function conciergePort(env: Env): number {
   const [from, raw] = env.OPS_PC_CONCIERGE_PORT
@@ -127,7 +132,11 @@ export async function startServer(env: Env, f: typeof fetch = fetch, port = conc
       send(200, { reply: r.reply });
     } catch (e) {
       if (e instanceof BadRequest) return send(400, { error: "bad_request", detail: e.message });
-      if (e instanceof ModelError) return send(502, { error: "model_failed" });
+      if (e instanceof ModelError) {
+        // The reason for journalctl; a ModelError holds no secrets, and anything token-like is stripped anyway.
+        process.stderr.write(`concierge: model failed: ${scrub(e.message)}\n`);
+        return send(502, { error: "model_failed" });
+      }
       // The message only, never headers or the token.
       process.stderr.write(`concierge: ${(e as Error).message}\n`);
       send(500, { error: "internal" });

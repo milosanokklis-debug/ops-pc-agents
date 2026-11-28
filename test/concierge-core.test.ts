@@ -270,3 +270,44 @@ test("AC-5.5 a conversation id outside [A-Za-z0-9_-]{1,64} is refused before any
   }
   assert.equal(calls(claudeDir), 0);
 });
+
+for (const [form, given] of [
+  ["name", "personal-planner"],
+  ["owner/name", "milosanokklis-debug/personal-planner"],
+  ["GitHub URL", "https://github.com/milosanokklis-debug/personal-planner.git"],
+  ["GitHub URL without .git", "https://github.com/milosanokklis-debug/personal-planner"],
+] as const) {
+  test(`AC-7.1 create_job accepts the repo as ${form} and sends the bare name`, async () => {
+    const { t, hub, env, claudeDir } = await setup();
+    setAccessToken(t.env);
+    reply(claudeDir, 1, "Ready.", [{ name: "create_job", args: { repo: given, path: ".", title: "Fix it", prompt: "Do it." } }]);
+    let r = await ask(env, "c1", "start a job");
+    assert.equal(r.rc, 0, r.err);
+    assert.match(r.out, /\(personal-planner, /);
+    r = await ask(env, "c1", "yes");
+    const jobs = hub.requests.filter((q) => q.path === "/v1/jobs");
+    assert.equal(jobs.length, 1);
+    assert.equal((jobs[0].body as { repo: string }).repo, "personal-planner");
+  });
+}
+
+test("AC-7.2 create_job refuses an owner that is not the owner's account, with a clear message and no hold", async () => {
+  const { t, hub, env, claudeDir } = await setup();
+  setAccessToken(t.env);
+  let n = 0;
+  for (const bad of ["someone-else/personal-planner", "https://github.com/someone-else/personal-planner.git", "a/b/c", "https://example.com/milosanokklis-debug/x"]) {
+    reply(claudeDir, ++n, "Ready.", [{ name: "create_job", args: { repo: bad, path: ".", title: "Fix it", prompt: "Do it." } }]);
+    const r = await ask(env, "c" + bad.length, "start a job");
+    assert.match(r.out, /repo|account|owner/i, bad);
+    assert.doesNotMatch(r.out, /Job ready/, bad);
+  }
+  assert.equal(hub.requests.filter((q) => q.path === "/v1/jobs").length, 0);
+});
+
+test("AC-7.2 OPS_PC_GITHUB_OWNERS lists the accounts that are allowed", async () => {
+  const { t, env, claudeDir } = await setup();
+  setAccessToken(t.env);
+  reply(claudeDir, 1, "Ready.", [{ name: "create_job", args: { repo: "work-org/api", path: ".", title: "Fix it", prompt: "Do it." } }]);
+  const r = await ask({ ...env, OPS_PC_GITHUB_OWNERS: "work-org, milosanokklis-debug" }, "c1", "start a job");
+  assert.match(r.out, /\(api, /);
+});
