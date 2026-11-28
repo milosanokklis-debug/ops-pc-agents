@@ -35,8 +35,8 @@ What it does, in order:
    cloudflared (machine-wide, for Kokoro and the tunnel; only checked).
 2. `npm ci` in this checkout when `node_modules` is missing.
 3. this user's config: lane, the concierge port and its public hostname. The first user gets `127.0.0.1:8788` and
-   `concierge.milovonklis.cc`; with `--user-only` the user gets the next free port from 8789 (printed) and
-   `concierge-<user>.milovonklis.cc`. A saved port and hostname are kept on later runs. Setup only sees ports that
+   `concierge.example.com`; with `--user-only` the user gets the next free port from 8789 (printed) and
+   `concierge-<user>.example.com`. A saved port and hostname are kept on later runs. Setup only sees ports that
    are bound now, so when two extra users set up before either concierge runs, give the second one `--port <n>`.
 4. the device key (your keychain) and the registration you do on the website.
 5. the feed timers, `systemctl --user`: Canvas 05:30, email 06:00 and 12:00, scout Mondays 07:00 (local time).
@@ -48,7 +48,7 @@ Flags: `--lane personal|work` (required), `--user-only`, `--port <n>` (pick the 
 `--dry-run`. A registered device keeps its lane: setup refuses another `--lane` (a new lane is a new device:
 `ops-pc device init --force --lane <lane>`, register it, run setup with the new lane).
 
-### This PC (zeepo), the first user
+### This PC (my-pc), the first user
 
 ```bash
 cd ~/code/new_ai_setup/projects/ops-pc-agents
@@ -57,7 +57,7 @@ cd ~/code/new_ai_setup/projects/ops-pc-agents
 ```
 
 The device that is registered today keeps working: its key and id do not change, and it stays lane personal. Its
-name on the website is only a label; rename it to `ops-pc-agents:<user>@zeepo` if you like.
+name on the website is only a label; rename it to `ops-pc-agents:<user>@my-pc` if you like.
 
 ### Another user on a PC (or the work PC)
 
@@ -206,7 +206,8 @@ How each feed uses the model:
 | Variable | Default |
 |---|---|
 | `OPS_PC_HOME` | XDG dirs (`~/.local/share`, `~/.config`) |
-| `OPS_PC_HUB_URL`, `OPS_PC_DEVICE_ID` | from `device set` |
+| `OPS_PC_HUB_URL`, `OPS_PC_DEVICE_ID` | from `device set` (the hub URL defaults to `https://hub.example.com`: run `ops-pc device set <id> --url <your hub>`) |
+| `OPS_PC_DOMAIN` | `example.com`: your Cloudflare zone, used by `setup` for the concierge hostname (first run only) |
 | `OPS_PC_SECRET_STORE` | `auto` (keychain, else 0600 files); `keychain` or `file` force one |
 | `OPS_PC_CANVAS_URL` | `https://champlain.instructure.com` |
 | `OPS_PC_CANVAS_PROFILE`, `OPS_PC_BROWSER_CHANNEL`, `OPS_PC_TZ` | state dir profile, `chrome`, system zone |
@@ -232,7 +233,7 @@ then setup again until it prints no `next:`. The steps, as that user:
 2. Concierge settings: put the AUD tag of the Access app `ops-pc concierge` in `~/.config/ops-pc-agents/concierge.env`
    (`OPS_PC_CONCIERGE_AUD=`), then run setup again; it starts the service ([docs/tunnel.md](docs/tunnel.md)).
 3. Second user only, tunnel: in the Cloudflare dashboard, Networking → Tunnels → `ssh connectoion` (on the work PC:
-   `shab-work-pc`) → Routes: add `concierge-<user>.milovonklis.cc → http://localhost:<port>` (the port setup printed),
+   `shab-work-pc`) → Routes: add `concierge-<user>.example.com → http://localhost:<port>` (the port setup printed),
    and add that hostname to the Access app `ops-pc concierge`. The first user's route already exists.
 4. Linger: if setup printed `sudo loginctl enable-linger <you>`, run it.
 5. `ops-pc canvas login`, sign in to Canvas in the window, close it, then check with `ops-pc canvas probe`.

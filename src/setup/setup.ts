@@ -30,11 +30,11 @@ import { DEFAULT_PORT } from "../concierge/server.ts";
 import { lit, REPO, serviceLines, systemctl, unitDir, units, type Unit } from "../timers/timers.ts";
 
 const USAGE = "usage: ops-pc setup --lane personal|work [--user-only] [--port <n>] [--dry-run]";
-const DOMAIN = "milovonklis.cc";
-const OWNER_HOST = `concierge.${DOMAIN}`;
+/** Your Cloudflare zone: set OPS_PC_DOMAIN to it before the first setup (a saved concierge_host is never changed). */
+const domainOf = (env: Env): string => env.OPS_PC_DOMAIN || "example.com";
 /** The Zero Trust team (not a secret: it is the public <team>.cloudflareaccess.com name). */
 const ACCESS_TEAM = "little-heart-1c6e";
-const TUNNEL = "this PC's tunnel (ssh connectoion on zeepo, shab-work-pc on the work PC)";
+const TUNNEL = "this PC's tunnel (ssh connectoion on my-pc, shab-work-pc on the work PC)";
 const CONCIERGE_UNIT = "ops-pc-concierge.service";
 /** A second user's concierge port is the next free one from here (8788 is the first user's, 8880 Kokoro's). */
 const FIRST_EXTRA_PORT = 8789;
@@ -234,7 +234,7 @@ class Setup {
     }
     // A DNS label: the user name without dots or underscores.
     const label = deviceUser(this.env).replace(/[._]+/g, "-").slice(0, 50).replace(/^-+|-+$/g, "") || "user";
-    const host = cur.concierge_host ?? (this.a.userOnly ? `concierge-${label}.${DOMAIN}` : OWNER_HOST);
+    const host = cur.concierge_host ?? (this.a.userOnly ? `concierge-${label}.${domainOf(this.env)}` : `concierge.${domainOf(this.env)}`);
     const next: ConfigFile = { ...cur, lane: this.a.lane, concierge_port: port, concierge_host: host };
     this.say("config", `lane ${this.a.lane}, concierge port ${port} (127.0.0.1), hostname ${host}`);
     if (JSON.stringify(next) !== JSON.stringify(cur)) {
@@ -361,7 +361,7 @@ class Setup {
   /** The concierge's public hostname: a route on this PC's dashboard-managed tunnel. */
   tunnel(cfg: ConfigFile) {
     const route = `${cfg.concierge_host} → http://localhost:${cfg.concierge_port}`;
-    if (cfg.concierge_host === OWNER_HOST && cfg.concierge_port === DEFAULT_PORT) {
+    if (cfg.concierge_host?.split(".")[0] === "concierge" && cfg.concierge_port === DEFAULT_PORT) {
       this.say("tunnel", `ok: ${route} is already a route on ${TUNNEL}, behind the Access app ops-pc concierge`);
       return;
     }

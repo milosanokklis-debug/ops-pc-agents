@@ -15,25 +15,25 @@ config to edit.
 
 | PC | Tunnel | Routes | Access apps |
 |---|---|---|---|
-| this PC (zeepo) | `ssh connectoion` | `concierge.milovonklis.cc → http://localhost:8788`, `tts.milovonklis.cc → http://localhost:8880` (DNS done) | `ops-pc concierge`, `ops-pc tts` (owner policy) |
+| this PC (my-pc) | `ssh connectoion` | `concierge.example.com → http://localhost:8788`, `tts.example.com → http://localhost:8880` (DNS done) | `ops-pc concierge`, `ops-pc tts` (owner policy) |
 | the work PC | `shab-work-pc` | none for ops-pc yet | none |
 
 The Zero Trust team is `little-heart-1c6e` (`little-heart-1c6e.cloudflareaccess.com`).
 
-So the owner's concierge needs no tunnel step: `concierge.milovonklis.cc` already points at port 8788.
+So the owner's concierge needs no tunnel step: `concierge.example.com` already points at port 8788.
 
 ## A second user's concierge
 
 `./install.sh --user-only --lane <lane>` gives the new user their own port and the hostname
-`concierge-<user>.milovonklis.cc`, and prints these two steps as `next:` lines:
+`concierge-<user>.example.com`, and prints these two steps as `next:` lines:
 
 1. Route: in the Cloudflare dashboard, Networking → Tunnels → `ssh connectoion` (on the work PC: `shab-work-pc`) →
-   Routes → add a published application route: hostname `concierge-<user>.milovonklis.cc`, service
+   Routes → add a published application route: hostname `concierge-<user>.example.com`, service
    `http://localhost:<port>` (the port setup printed). The dashboard adds the DNS record.
-2. Access: add `concierge-<user>.milovonklis.cc` to the Access app `ops-pc concierge` (its AUD tag stays the same), or
+2. Access: add `concierge-<user>.example.com` to the Access app `ops-pc concierge` (its AUD tag stays the same), or
    make that user their own self-hosted app with the same two policies (below) and use its AUD tag.
 
-Kokoro and `tts.milovonklis.cc` stay with the PC's first user; a second user needs no tts route.
+Kokoro and `tts.example.com` stay with the PC's first user; a second user needs no tts route.
 
 ## The concierge's settings (per user)
 
@@ -63,7 +63,7 @@ Both apps (`ops-pc concierge`, `ops-pc tts`) and any per-user concierge app have
 
 Access → Service credentials → Service Tokens. Both tokens are per PC owner, not per OS user:
 
-- `planner-concierge`: used by the website to call the concierge and `tts.milovonklis.cc` without a browser login.
+- `planner-concierge`: used by the website to call the concierge and `tts.example.com` without a browser login.
   It sends `CF-Access-Client-Id` and `CF-Access-Client-Secret`; Access turns them into the JWT the concierge checks.
   Put it in the website's `.env` (`CONCIERGE_ACCESS_CLIENT_ID` and `_SECRET`), never in a repo. The website calls the
   hub with its own, existing token `ops-hub-smoke`, not this one.

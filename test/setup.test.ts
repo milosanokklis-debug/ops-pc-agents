@@ -104,14 +104,14 @@ test("AC-3.1 two users get their own config, key, units, port and hostname", asy
   assert.equal(ca.lane, "personal");
   assert.equal(cb.lane, "work");
   assert.equal(ca.concierge_port, 8788);
-  assert.equal(ca.concierge_host, "concierge.milovonklis.cc");
+  assert.equal(ca.concierge_host, "concierge.example.com");
   // The next free port from 8789 (8789 itself unless something on this host holds it).
   assert.ok(Number.isInteger(cb.concierge_port) && cb.concierge_port >= 8789, String(cb.concierge_port));
   if (await free(8789)) assert.equal(cb.concierge_port, 8789);
-  assert.equal(cb.concierge_host, "concierge-bob.milovonklis.cc");
+  assert.equal(cb.concierge_host, "concierge-bob.example.com");
   assert.match(ra.out, /\b8788\b/);
   assert.match(rb.out, new RegExp(`\\b${cb.concierge_port}\\b`));
-  assert.match(rb.out, /concierge-bob\.milovonklis\.cc/);
+  assert.match(rb.out, /concierge-bob\.example\.com/);
 
   const ka = loadPrivateKey(a.env);
   const kb = loadPrivateKey(b.env);
@@ -214,13 +214,13 @@ test("AC-3.6 owner steps: registration, the dashboard route for a second user, t
   assert.match(nb, /public key [A-Za-z0-9+/=]{40,}/);
   assert.match(nb, /ops-pc device set/);
   assert.match(nb, /ssh connectoion/);
-  assert.ok(nb.includes(`concierge-bob.milovonklis.cc → http://localhost:${port}`), nb);
+  assert.ok(nb.includes(`concierge-bob.example.com → http://localhost:${port}`), nb);
   assert.match(nb, /OPS_PC_CONCIERGE_AUD/);
 
   const na = next(ra.out).join("\n");
   assert.match(na, /register/i);
   assert.doesNotMatch(na, /Routes/);
-  assert.match(ra.out, /concierge\.milovonklis\.cc → http:\/\/localhost:8788/);
+  assert.match(ra.out, /concierge\.example\.com → http:\/\/localhost:8788/);
 
   // Registered and the concierge env filled in: no owner step left for alice but linger-free ones.
   setDevice(a.env, "dev-a");
