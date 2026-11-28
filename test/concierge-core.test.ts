@@ -201,7 +201,7 @@ test("AC-5.4 create_job is held and runs only on an exact yes/confirm in the sam
   assert.equal(jobs().length, 1);
   const body = jobs()[0].body as Record<string, unknown>;
   assert.equal(body.title, "Fix the flaky test");
-  assert.equal(body.repo, "ops-hub");
+  assert.equal(body.repo, "milosanokklis-debug/ops-hub"); // AC-2.2 a bare name gets the default owner
   assert.equal(body.lane, "personal");
   assert.equal(typeof body.idempotency_key, "string");
   assert.ok((body.idempotency_key as string).length > 0);
@@ -278,17 +278,17 @@ for (const [form, given] of [
   ["GitHub URL", "https://github.com/milosanokklis-debug/personal-planner.git"],
   ["GitHub URL without .git", "https://github.com/milosanokklis-debug/personal-planner"],
 ] as const) {
-  test(`AC-7.1 create_job accepts the repo as ${form} and sends the bare name`, async () => {
+  test(`AC-2.1 create_job accepts the repo as ${form} and sends owner/name`, async () => {
     const { t, hub, env, claudeDir } = await setup();
     setAccessToken(t.env);
     reply(claudeDir, 1, "Ready.", [{ name: "create_job", args: { repo: given, path: ".", title: "Fix it", prompt: "Do it." } }]);
     let r = await ask(env, "c1", "start a job");
     assert.equal(r.rc, 0, r.err);
-    assert.match(r.out, /\(personal-planner, /);
+    assert.match(r.out, /\(milosanokklis-debug\/personal-planner, /);
     r = await ask(env, "c1", "yes");
     const jobs = hub.requests.filter((q) => q.path === "/v1/jobs");
     assert.equal(jobs.length, 1);
-    assert.equal((jobs[0].body as { repo: string }).repo, "personal-planner");
+    assert.equal((jobs[0].body as { repo: string }).repo, "milosanokklis-debug/personal-planner");
   });
 }
 
@@ -310,7 +310,7 @@ test("AC-7.2 OPS_PC_GITHUB_OWNERS lists the accounts that are allowed", async ()
   setAccessToken(t.env);
   reply(claudeDir, 1, "Ready.", [{ name: "create_job", args: { repo: "work-org/api", path: ".", title: "Fix it", prompt: "Do it." } }]);
   const r = await ask({ ...env, OPS_PC_GITHUB_OWNERS: "work-org, milosanokklis-debug" }, "c1", "start a job");
-  assert.match(r.out, /\(api, /);
+  assert.match(r.out, /\(work-org\/api, /); // AC-2.3 an allowed owner is kept
 });
 
 /** Runs fn while collecting what is written to stderr. */
