@@ -31,10 +31,8 @@ import { lit, REPO, serviceLines, systemctl, unitDir, units, type Unit } from ".
 
 const USAGE = "usage: ops-pc setup --lane personal|work [--user-only] [--port <n>] [--dry-run]";
 /** Your Cloudflare zone: set OPS_PC_DOMAIN to it before the first setup (a saved concierge_host is never changed). */
-const domainOf = (env: Env): string => env.OPS_PC_DOMAIN || "example.com";
-/** The Zero Trust team (not a secret: it is the public <team>.cloudflareaccess.com name). */
-const ACCESS_TEAM = "little-heart-1c6e";
-const TUNNEL = "this PC's tunnel (ssh connectoion on my-pc, shab-work-pc on the work PC)";
+const domainOf = (env: Env): string => (/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/i.test(env.OPS_PC_DOMAIN ?? "") ? (env.OPS_PC_DOMAIN as string) : "example.com");
+const TUNNEL = "this PC's tunnel (my-pc-tunnel on my-pc, work-pc-tunnel on the work PC)";
 const CONCIERGE_UNIT = "ops-pc-concierge.service";
 /** A second user's concierge port is the next free one from here (8788 is the first user's, 8880 Kokoro's). */
 const FIRST_EXTRA_PORT = 8789;
@@ -310,7 +308,7 @@ class Setup {
     if (!existsSync(envFile)) {
       const template = [
         "# ops-pc concierge settings for this user (not secrets). Setup reads them; run setup again after editing.",
-        `OPS_PC_ACCESS_TEAM=${ACCESS_TEAM}`,
+        `OPS_PC_ACCESS_TEAM=${this.env.OPS_PC_ACCESS_TEAM ?? ""}`,
         "# The Application Audience (AUD) tag of the Access app `ops-pc concierge` (Zero Trust → Access → Applications).",
         "OPS_PC_CONCIERGE_AUD=",
         "",
@@ -361,7 +359,7 @@ class Setup {
   /** The concierge's public hostname: a route on this PC's dashboard-managed tunnel. */
   tunnel(cfg: ConfigFile) {
     const route = `${cfg.concierge_host} → http://localhost:${cfg.concierge_port}`;
-    if (cfg.concierge_host?.split(".")[0] === "concierge" && cfg.concierge_port === DEFAULT_PORT) {
+    if (cfg.concierge_host === `concierge.${domainOf(this.env)}` && cfg.concierge_port === DEFAULT_PORT) {
       this.say("tunnel", `ok: ${route} is already a route on ${TUNNEL}, behind the Access app ops-pc concierge`);
       return;
     }

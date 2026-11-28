@@ -208,6 +208,7 @@ How each feed uses the model:
 | `OPS_PC_HOME` | XDG dirs (`~/.local/share`, `~/.config`) |
 | `OPS_PC_HUB_URL`, `OPS_PC_DEVICE_ID` | from `device set` (the hub URL defaults to `https://hub.example.com`: run `ops-pc device set <id> --url <your hub>`) |
 | `OPS_PC_DOMAIN` | `example.com`: your Cloudflare zone, used by `setup` for the concierge hostname (first run only) |
+| `OPS_PC_ACCESS_TEAM` for setup | prefilled into the new `concierge.env` (your Zero Trust team name) |
 | `OPS_PC_SECRET_STORE` | `auto` (keychain, else 0600 files); `keychain` or `file` force one |
 | `OPS_PC_CANVAS_URL` | `https://champlain.instructure.com` |
 | `OPS_PC_CANVAS_PROFILE`, `OPS_PC_BROWSER_CHANNEL`, `OPS_PC_TZ` | state dir profile, `chrome`, system zone |
@@ -232,8 +233,8 @@ then setup again until it prints no `next:`. The steps, as that user:
    `ops-pc device set <device id>`. Until then deliveries stop with "no device id".
 2. Concierge settings: put the AUD tag of the Access app `ops-pc concierge` in `~/.config/ops-pc-agents/concierge.env`
    (`OPS_PC_CONCIERGE_AUD=`), then run setup again; it starts the service ([docs/tunnel.md](docs/tunnel.md)).
-3. Second user only, tunnel: in the Cloudflare dashboard, Networking → Tunnels → `ssh connectoion` (on the work PC:
-   `shab-work-pc`) → Routes: add `concierge-<user>.example.com → http://localhost:<port>` (the port setup printed),
+3. Second user only, tunnel: in the Cloudflare dashboard, Networking → Tunnels → `my-pc-tunnel` (on the work PC:
+   `work-pc-tunnel`) → Routes: add `concierge-<user>.example.com → http://localhost:<port>` (the port setup printed),
    and add that hostname to the Access app `ops-pc concierge`. The first user's route already exists.
 4. Linger: if setup printed `sudo loginctl enable-linger <you>`, run it.
 5. `ops-pc canvas login`, sign in to Canvas in the window, close it, then check with `ops-pc canvas probe`.

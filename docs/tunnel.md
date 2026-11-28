@@ -15,10 +15,10 @@ config to edit.
 
 | PC | Tunnel | Routes | Access apps |
 |---|---|---|---|
-| this PC (my-pc) | `ssh connectoion` | `concierge.example.com → http://localhost:8788`, `tts.example.com → http://localhost:8880` (DNS done) | `ops-pc concierge`, `ops-pc tts` (owner policy) |
-| the work PC | `shab-work-pc` | none for ops-pc yet | none |
+| this PC (my-pc) | `my-pc-tunnel` | `concierge.example.com → http://localhost:8788`, `tts.example.com → http://localhost:8880` (DNS done) | `ops-pc concierge`, `ops-pc tts` (owner policy) |
+| the work PC | `work-pc-tunnel` | none for ops-pc yet | none |
 
-The Zero Trust team is `little-heart-1c6e` (`little-heart-1c6e.cloudflareaccess.com`).
+The Zero Trust team is `your-team` (`your-team.cloudflareaccess.com`).
 
 So the owner's concierge needs no tunnel step: `concierge.example.com` already points at port 8788.
 
@@ -27,7 +27,7 @@ So the owner's concierge needs no tunnel step: `concierge.example.com` already p
 `./install.sh --user-only --lane <lane>` gives the new user their own port and the hostname
 `concierge-<user>.example.com`, and prints these two steps as `next:` lines:
 
-1. Route: in the Cloudflare dashboard, Networking → Tunnels → `ssh connectoion` (on the work PC: `shab-work-pc`) →
+1. Route: in the Cloudflare dashboard, Networking → Tunnels → `my-pc-tunnel` (on the work PC: `work-pc-tunnel`) →
    Routes → add a published application route: hostname `concierge-<user>.example.com`, service
    `http://localhost:<port>` (the port setup printed). The dashboard adds the DNS record.
 2. Access: add `concierge-<user>.example.com` to the Access app `ops-pc concierge` (its AUD tag stays the same), or
@@ -41,7 +41,7 @@ Setup writes this user's systemd unit `~/.config/systemd/user/ops-pc-concierge.s
 `~/.config/ops-pc-agents/concierge.env` (0600; not secrets):
 
 ```
-OPS_PC_ACCESS_TEAM=little-heart-1c6e
+OPS_PC_ACCESS_TEAM=<your-team>
 OPS_PC_CONCIERGE_AUD=
 ```
 

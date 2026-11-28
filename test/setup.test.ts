@@ -24,6 +24,7 @@ interface User {
 /** A user with a temp HOME, a fake secret-tool, and fake systemctl/loginctl that keep their state under that HOME. */
 function user(name: string): User {
   const t = testEnv();
+  t.env.OPS_PC_ACCESS_TEAM = "team-test"; // the concierge.env template takes the team from here
   const bin = join(t.root, "sysbin");
   const st = join(t.root, "systemd-state");
   mkdirSync(bin);
@@ -213,7 +214,7 @@ test("AC-3.6 owner steps: registration, the dashboard route for a second user, t
   assert.match(nb, /lane work/);
   assert.match(nb, /public key [A-Za-z0-9+/=]{40,}/);
   assert.match(nb, /ops-pc device set/);
-  assert.match(nb, /ssh connectoion/);
+  assert.match(nb, /my-pc-tunnel/);
   assert.ok(nb.includes(`concierge-bob.example.com → http://localhost:${port}`), nb);
   assert.match(nb, /OPS_PC_CONCIERGE_AUD/);
 
@@ -327,4 +328,15 @@ test("AC-3.6 an edited concierge.env restarts a running concierge on the next se
   writeFileSync(envFile, readFileSync(envFile, "utf8").replace(/^OPS_PC_CONCIERGE_AUD=.*$/m, "OPS_PC_CONCIERGE_AUD=aud-2"));
   assert.equal((await setup(a, "--lane", "personal")).rc, 0);
   assert.ok(a.calls().slice(n).includes("systemctl --user try-restart ops-pc-concierge.service"), a.calls().slice(n).join("\n"));
+});
+
+test("OPS_PC_DOMAIN sets the concierge hostname of a new setup; a bad value falls back to example.com", async () => {
+  const a = user("alice");
+  a.env.OPS_PC_DOMAIN = "zone.test";
+  await setup(a, "--lane", "personal", "--dry-run");
+  const r = await setup(a, "--lane", "personal");
+  assert.match(r.out, /hostname concierge\.zone\.test/);
+  const b = user("bob");
+  b.env.OPS_PC_DOMAIN = "bad domain!";
+  assert.match((await setup(b, "--lane", "personal")).out, /hostname concierge\.example\.com/);
 });
