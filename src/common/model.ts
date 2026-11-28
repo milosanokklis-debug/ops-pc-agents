@@ -1,9 +1,11 @@
 // Model work through Claude Code headless (`claude -p`), the way new_ai_setup starts its agents.
 // Never the Claude API: API keys are removed from the child's env; the subscription token from the
-// keychain (secret-tool service claude-code, account oauth-token) is passed to the child only.
+// keychain (secret-tool service claude-code, account oauth-token), else CLAUDE_CODE_OAUTH_TOKEN, else the 0600
+// file ~/.config/ops/claude-token, is passed to the child only (env, never argv).
 // The child gets no tools, no MCP servers and no project settings: its input (mail, pages) is untrusted.
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { paths, type Env } from "./paths.ts";
 
 export class ModelError extends Error {}
@@ -24,14 +26,39 @@ export interface ModelCall<T> {
 const DEFAULT_MODEL = "sonnet";
 const DEFAULT_TIMEOUT_MS = 300_000;
 
-function subscriptionToken(env: Env): string | null {
+export type TokenSource = "keyring" | "env" | "file";
+
+/** Where the no-keyring token file lives: ${XDG_CONFIG_HOME:-~/.config}/ops/claude-token (ops-controller's setup.sh writes it). */
+export function tokenFilePath(env: Env): string {
+  return join(env.XDG_CONFIG_HOME || join(env.HOME || env.USERPROFILE || ".", ".config"), "ops", "claude-token");
+}
+
+/** The subscription token and where it came from: keyring, then CLAUDE_CODE_OAUTH_TOKEN, then the 0600 file. Never logs the value. */
+export function subscriptionToken(env: Env): { token: string; source: TokenSource } | null {
   const r = spawnSync("secret-tool", ["lookup", "service", "claude-code", "account", "oauth-token"], {
     env: env as NodeJS.ProcessEnv,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
-    timeout: 5000,
+    timeout: Number(env.OPS_PC_KEYRING_TIMEOUT_MS) || 5000,
   });
-  return !r.error && r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null;
+  if (!r.error && r.status === 0 && r.stdout.trim()) return { token: r.stdout.trim(), source: "keyring" };
+  if (env.CLAUDE_CODE_OAUTH_TOKEN?.trim()) return { token: env.CLAUDE_CODE_OAUTH_TOKEN.trim(), source: "env" };
+  const f = tokenFilePath(env);
+  let st;
+  try {
+    st = statSync(f);
+  } catch {
+    return null;
+  }
+  if (!st.isFile()) return null;
+  if (st.mode & 0o077) throw new ModelError(`${f} is readable by group or others; run: chmod 600 ${f}`);
+  let token: string;
+  try {
+    token = readFileSync(f, "utf8").trim();
+  } catch {
+    throw new ModelError(`could not read ${f}`);
+  }
+  return token ? { token, source: "file" } : null;
 }
 
 function childEnv(env: Env): NodeJS.ProcessEnv {
@@ -40,8 +67,8 @@ function childEnv(env: Env): NodeJS.ProcessEnv {
     // No API keys, endpoints or other providers: the child uses the Claude subscription login only.
     if (v !== undefined && !k.startsWith("ANTHROPIC_") && !k.startsWith("CLAUDE_CODE_USE_")) out[k] = v;
   }
-  const token = subscriptionToken(env);
-  if (token) out.CLAUDE_CODE_OAUTH_TOKEN = token;
+  const found = subscriptionToken(env);
+  if (found) out.CLAUDE_CODE_OAUTH_TOKEN = found.token;
   return out;
 }
 
