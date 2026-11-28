@@ -369,3 +369,69 @@ test("concierge startup clears leftover audio in <state>/speech", async () => {
   assert.equal(existsSync(join(dir, "concierge-old.mp3")), false);
   assert.equal(existsSync(join(dir, "mine.mp3")), true);
 });
+
+function captureStderr() {
+  const orig = process.stderr.write.bind(process.stderr);
+  const lines: string[] = [];
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    lines.push(String(chunk));
+    return true;
+  }) as typeof process.stderr.write;
+  return { lines, restore: () => { process.stderr.write = orig; } };
+}
+
+test("AC-2.1 a failing model gives 502 model_failed and a stderr line with the reason, never the token", async () => {
+  const s0 = await setup();
+  const dir = join(s0.t.env.HOME!, ".config", "ops");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "claude-token"), "sk-ant-oat01-SECRETSECRETSECRET1234567890\n", { mode: 0o600 });
+  const s = await serve({ ...s0.env, FAKE_CLAUDE_MODE: "exit" }, s0.f);
+  const cap = captureStderr();
+  let r: Response;
+  try {
+    r = await post(s.url, "/message", { conversation_id: "c1", text: "hello" }, await jwt(s0.key, {}));
+  } finally {
+    cap.restore();
+  }
+  assert.equal(r.status, 502);
+  assert.deepEqual(await r.json(), { error: "model_failed" });
+  const log = cap.lines.join("");
+  assert.match(log, /concierge: model failed: .*exit 3/);
+  assert.ok(!log.includes("SECRETSECRET"), log);
+});
+
+test("AC-2.1 the loose-permission error reaches the log", async () => {
+  const s0 = await setup();
+  const f = join(s0.t.env.HOME!, ".config", "ops", "claude-token");
+  mkdirSync(join(s0.t.env.HOME!, ".config", "ops"), { recursive: true });
+  writeFileSync(f, "x\n", { mode: 0o644 });
+  const s = await serve(s0.env, s0.f);
+  const cap = captureStderr();
+  try {
+    await post(s.url, "/message", { conversation_id: "c1", text: "hello" }, await jwt(s0.key, {}));
+  } finally {
+    cap.restore();
+  }
+  assert.match(cap.lines.join(""), /concierge: model failed: .*chmod 600/);
+});
+
+test("AC-2.2 concierge status says where the Claude token comes from, never the value", async () => {
+  const s0 = await setup();
+  let io = captureIo(s0.env);
+  assert.equal(await main(["concierge", "status"], io), 0, io.errors.join("\n"));
+  assert.match(io.lines.join("\n"), /claude token: not found/i);
+
+  const f = join(s0.t.env.HOME!, ".config", "ops", "claude-token");
+  mkdirSync(join(s0.t.env.HOME!, ".config", "ops"), { recursive: true });
+  writeFileSync(f, "file-token-VALUE\n", { mode: 0o600 });
+  io = captureIo(s0.env);
+  assert.equal(await main(["concierge", "status"], io), 0, io.errors.join("\n"));
+  const out = io.lines.join("\n");
+  assert.ok(out.includes(`claude token: file ${f}`), out);
+  assert.ok(!out.includes("file-token-VALUE"));
+
+  writeFileSync(f, "file-token-VALUE\n", { mode: 0o644 });
+  io = captureIo(s0.env);
+  await main(["concierge", "status"], io);
+  assert.match(io.lines.join("\n"), /claude token: .*chmod 600/);
+});
