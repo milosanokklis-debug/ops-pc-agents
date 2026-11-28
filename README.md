@@ -133,7 +133,7 @@ Hub calls other than task upserts (calendar proposals, task progress) go through
 
 ## Concierge
 
-`POST /message {conversation_id, text}` returns `{reply}`. `POST /run/email` starts the email feed now (the website's button). Every request needs a valid `Cf-Access-Jwt-Assertion`: RS256, signed by the team's keys, with the app's aud, the team's issuer and a future exp. Anything else gets 401 before any work. A person's login and a service token both arrive as this JWT. The server binds 127.0.0.1 only, on this user's port; the PC's tunnel reaches it (see [docs/tunnel.md](docs/tunnel.md)).
+`POST /message {conversation_id, text, message_id?, attachments?}` returns `{reply, attach?}` (attachments and images: [docs/concierge-jobs.md](docs/concierge-jobs.md#attachments)). `POST /run/email` starts the email feed now (the website's button). Every request needs a valid `Cf-Access-Jwt-Assertion`: RS256, signed by the team's keys, with the app's aud, the team's issuer and a future exp. Anything else gets 401 before any work. A person's login and a service token both arrive as this JWT. The server binds 127.0.0.1 only, on this user's port; the PC's tunnel reaches it (see [docs/tunnel.md](docs/tunnel.md)).
 
 Each turn is one `claude -p` call (Sonnet by default, never Haiku, no tools). The model picks actions from an allowlist; the code checks each action's arguments and runs it:
 
