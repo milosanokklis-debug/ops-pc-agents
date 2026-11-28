@@ -384,12 +384,12 @@ async function run(ctx: Ctx, a: Action): Promise<string[]> {
   }
 }
 
-/** Answers one owner message. Throws on a bad conversation id or a model failure. */
 export interface Answer {
   reply: string;
   attach?: Attach[];
 }
 
+/** Answers one owner message. Throws on a bad conversation id or a model failure. */
 export async function answer(env: Env, conversationId: string, text: string, f: typeof fetch = fetch, opts: { print?: boolean; files?: IncomingFile[] } = {}): Promise<Answer> {
   if (!CONVERSATION_ID.test(conversationId)) throw new Error("conversation id must be 1 to 64 letters, digits, - or _");
   const store = openStore(paths(env).dbFile);
