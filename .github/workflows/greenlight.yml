@@ -8,10 +8,15 @@ on:
   pull_request:
 permissions:
   contents: read
+# A newer push to a PR cancels that PR's superseded run; runs on main are keyed by commit and never cancelled.
+concurrency:
+  group: greenlight-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   gitleaks:
     name: gitleaks
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,6 +31,7 @@ jobs:
   verify:
     name: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Run scripts/verify.sh
