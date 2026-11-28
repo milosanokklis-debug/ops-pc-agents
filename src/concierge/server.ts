@@ -45,6 +45,11 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   throw new BadRequest("body must be a JSON object");
 }
 
+/** One line, with long unbroken token-like runs (sk-..., base64, hex) replaced. */
+function scrub(message: string): string {
+  return message.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/[A-Za-z0-9_\-.=+]{24,}/g, "[removed]").slice(0, 300);
+}
+
 /** This user's concierge port: OPS_PC_CONCIERGE_PORT, else config.json concierge_port (set by setup), else 8788. */
 export function conciergePort(env: Env): number {
   const [from, raw] = env.OPS_PC_CONCIERGE_PORT
