@@ -27,7 +27,6 @@ const SIGNATURES: Record<ImageMime, (b: Buffer) => boolean> = {
   "image/webp": (b) => b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP",
 };
 const isImageMime = (m: string): m is ImageMime => Object.hasOwn(SIGNATURES, m);
-const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 /** The request's `attachments` (undefined -> []), or an error message. Each image's data must be strict base64 of
  *  bytes that match its type, its size and the caps. */
@@ -46,8 +45,9 @@ export function parseAttachments(v: unknown): { ok: true; files: IncomingFile[] 
     const f: IncomingFile = { id, name, mime, size: size as number };
     if (data !== undefined) {
       if (!isImageMime(mime)) return { ok: false, error: "only images (png, jpeg, gif, webp) may carry data" };
-      if (typeof data !== "string" || !BASE64.test(data)) return { ok: false, error: "attachment data must be base64" };
-      const bytes = Buffer.from(data, "base64");
+      // Strict base64 by round trip (Node's decoder skips bad characters; a grouped regex overflows on megabytes).
+      const bytes = typeof data === "string" ? Buffer.from(data, "base64") : null;
+      if (!bytes || bytes.toString("base64") !== data) return { ok: false, error: "attachment data must be base64" };
       if (bytes.length !== size) return { ok: false, error: "attachment data does not match its size" };
       if (!SIGNATURES[mime](bytes)) return { ok: false, error: `attachment data is not a ${mime} file` };
       images++;

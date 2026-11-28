@@ -442,10 +442,11 @@ const png = (bytes: number) => Buffer.concat([PNG_SIG, Buffer.alloc(bytes - PNG_
 const FILE_ID = "0123456789abcdef0123456789abcdef";
 const file = (bytes: Buffer, over: Record<string, unknown> = {}) => ({ id: FILE_ID, name: "screen.png", mime: "image/png", size: bytes.length, data: bytes.toString("base64"), ...over });
 
-test("POST /message: a 3 MB PNG inline is accepted and reaches the model's stdin", async () => {
+for (const [label, bytes] of [["3 MB", 3 * 1024 * 1024], ["5 MB", 5 * 1024 * 1024]] as const)
+test(`POST /message: a ${label} PNG inline is accepted and reaches the model's stdin`, async () => {
   const s0 = await setup();
   const s = await serve(s0.env, s0.f);
-  const img = png(3 * 1024 * 1024);
+  const img = png(bytes);
   const res = await post(s.url, "/message", { conversation_id: "c1", text: "look", attachments: [file(img)] }, await jwt(s0.key, {}));
   assert.equal(res.status, 200, await res.clone().text());
   assert.equal(modelCalls(s0.claudeDir), 1);
