@@ -1,5 +1,6 @@
 // The concierge service: a loopback HTTP server that cloudflared exposes as concierge.<domain> behind Access.
-//   POST /message   {conversation_id, text, message_id?} -> {reply}   (a repeated message_id returns the stored reply)
+//   POST /message   {conversation_id, text, message_id?, attachments?} -> {reply, attach?}
+//                   (a repeated message_id returns the stored reply; attachments: files.ts, images carry base64 data)
 //   POST /speak     {text, speech_engine?}               -> audio bytes (the speech adapter's engine); 503 speech_unavailable
 //   POST /run/email {}                      -> {started: true}   (the website's "check email now")
 // Every request needs a valid Access JWT (see access.ts) before anything else happens; it binds 127.0.0.1 only.
@@ -11,12 +12,15 @@ import { readConfig } from "../common/device.ts";
 import { join } from "node:path";
 import { ModelError } from "../common/model.ts";
 import { accessConfig, accessVerifier } from "./access.ts";
+import { parseAttachments } from "./files.ts";
 import { answerOnce, CONVERSATION_ID, MAX_TEXT, MESSAGE_ID, startEmailNow } from "./core.ts";
 import { engineFromName, speak } from "../speech/speech.ts";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 
 export const DEFAULT_PORT = 8788;
 const MAX_BODY = 64 * 1024;
+/** /message only: up to 4 images of 5 MB as base64 (about 27 MB) plus the text. */
+const MAX_MESSAGE_BODY = 28 * 1024 * 1024;
 const MAX_SPEAK = 5000;
 const SPEECH_PREFIX = "concierge-";
 
@@ -28,12 +32,12 @@ export interface Running {
 
 class BadRequest extends Error {}
 
-async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readJson(req: IncomingMessage, max: number): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const c of req) {
     size += (c as Buffer).length;
-    if (size > MAX_BODY) throw new BadRequest("body too large");
+    if (size > max) throw new BadRequest("body too large");
     chunks.push(c as Buffer);
   }
   try {
@@ -96,7 +100,7 @@ export async function startServer(env: Env, f: typeof fetch = fetch, port = conc
       if (!(await verify(typeof token === "string" ? token : undefined))) return send(401, { error: "unauthorized" });
       const path = (req.url ?? "").split("?")[0];
       if (req.method !== "POST" || (path !== "/message" && path !== "/run/email" && path !== "/speak")) return send(404, { error: "not_found" });
-      const body = await readJson(req);
+      const body = await readJson(req, path === "/message" ? MAX_MESSAGE_BODY : MAX_BODY);
       if (path === "/run/email") {
         return startEmailNow(env) ? send(200, { started: true }) : send(500, { error: "systemctl --user start failed" });
       }
@@ -128,8 +132,10 @@ export async function startServer(env: Env, f: typeof fetch = fetch, port = conc
       if (mid !== undefined && (typeof mid !== "string" || !MESSAGE_ID.test(mid))) throw new BadRequest("message_id must be 1 to 100 letters, digits, - or _");
       if (typeof id !== "string" || !CONVERSATION_ID.test(id)) throw new BadRequest("conversation_id must be 1 to 64 letters, digits, - or _");
       if (typeof text !== "string" || !text.trim() || text.length > MAX_TEXT) throw new BadRequest(`text must be 1 to ${MAX_TEXT} characters`);
-      const r = await serial(() => answerOnce(env, id, mid as string | undefined, text, f));
-      send(200, { reply: r.reply });
+      const files = parseAttachments(body.attachments);
+      if (!files.ok) throw new BadRequest(files.error);
+      const r = await serial(() => answerOnce(env, id, mid as string | undefined, text, f, files.files));
+      send(200, { reply: r.reply, ...(r.attach?.length ? { attach: r.attach } : {}) });
     } catch (e) {
       if (e instanceof BadRequest) return send(400, { error: "bad_request", detail: e.message });
       if (e instanceof ModelError) {

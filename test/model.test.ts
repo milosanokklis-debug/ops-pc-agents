@@ -165,3 +165,39 @@ test("AC-1.4 the env token is used when there is no keyring token; the keyring b
   await runModel({ prompt: PROMPT, schema: SCHEMA, validate }, { ...c.env, CLAUDE_CODE_OAUTH_TOKEN: "env-token" });
   assert.match(readFileSync(join(c.dir, "env"), "utf8"), /^CLAUDE_CODE_OAUTH_TOKEN=keyring-token$/m);
 });
+
+// A 1x1 PNG, base64 (made up for the test).
+const PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+
+test("images: stream-json in and out, one user message with a text block and a base64 image block", async () => {
+  const { dir, env } = setup();
+  assert.equal(await runModel({ prompt: PROMPT, schema: SCHEMA, validate, images: [{ mime: "image/png", data: PNG_B64 }] }, env), 42);
+  const argv = readFileSync(join(dir, "argv"), "utf8").trim().split("\n");
+  assert.equal(argv[argv.indexOf("--input-format") + 1], "stream-json");
+  assert.equal(argv[argv.indexOf("--output-format") + 1], "stream-json");
+  assert.ok(argv.includes("--verbose"));
+  assert.deepEqual(JSON.parse(argv[argv.indexOf("--json-schema") + 1]), SCHEMA);
+  assert.ok(!argv.some((a) => a.includes(PNG_B64)), "image in argv");
+  const lines = readFileSync(join(dir, "stdin"), "utf8").trim().split("\n");
+  assert.equal(lines.length, 1);
+  assert.deepEqual(JSON.parse(lines[0]), {
+    type: "user",
+    message: { role: "user", content: [{ type: "text", text: PROMPT }, { type: "image", source: { type: "base64", media_type: "image/png", data: PNG_B64 } }] },
+  });
+});
+
+test("images: a stream with no result line or an error result is a ModelError", async () => {
+  for (const mode of ["nonjson", "is_error"]) {
+    const { env } = setup(mode);
+    await assert.rejects(runModel({ prompt: PROMPT, schema: SCHEMA, validate, images: [{ mime: "image/png", data: PNG_B64 }] }, env), ModelError);
+  }
+});
+
+test("no images (or an empty list): argv keeps --output-format json and no stream flags", async () => {
+  const { dir, env } = setup();
+  await runModel({ prompt: PROMPT, schema: SCHEMA, validate, images: [] }, env);
+  const argv = readFileSync(join(dir, "argv"), "utf8").trim().split("\n");
+  assert.equal(argv[argv.indexOf("--output-format") + 1], "json");
+  assert.ok(!argv.includes("--input-format") && !argv.includes("--verbose"));
+  assert.equal(readFileSync(join(dir, "stdin"), "utf8"), PROMPT);
+});

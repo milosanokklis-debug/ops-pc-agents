@@ -381,3 +381,117 @@ test("AC-1.4 when submit fails the owner is told the job exists as a draft and i
   assert.match(r.out, /not (started|running|submitted)/i);
   assert.match(err, /j-9/);
 });
+
+// ---- Files from the website chat (made-up ids and bytes) ----
+const SHOT = { id: "a".repeat(32), name: "screenshot.png", mime: "image/png", size: 8 };
+const SHOT_DATA = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString("base64");
+const DOC = { id: "b".repeat(32), name: "notes.pdf", mime: "application/pdf", size: 2048 };
+const core = () => import("../src/concierge/core.ts");
+
+test("an image the owner sent reaches the model as an image block, and the files list is in the prompt", async () => {
+  const { env, claudeDir } = await setup();
+  reply(claudeDir, 1, "I see a screenshot.");
+  const { answer, ATTACHMENTS_HELP } = await core();
+  const r = await answer(env, "c1", "what is this?", fetch, { files: [{ ...SHOT, data: SHOT_DATA }, DOC] });
+  assert.match(r.reply, /I see a screenshot\./);
+  assert.equal(flag(claudeDir, 1, "--input-format"), "stream-json");
+  const msg = JSON.parse(stdin(claudeDir, 1));
+  const [text, image, ...rest] = msg.message.content;
+  assert.deepEqual(image, { type: "image", source: { type: "base64", media_type: "image/png", data: SHOT_DATA } });
+  assert.equal(rest.length, 0, "the pdf has no image block");
+  assert.match(text.text, new RegExp(`Files the owner sent[^]*${SHOT.id} screenshot\\.png \\(image/png, 8 B\\)[^]*${DOC.id} notes\\.pdf \\(application/pdf, 2 KB\\)`));
+  assert.ok(text.text.includes(ATTACHMENTS_HELP));
+  assert.match(text.text, /attach_file: \{job_id, attachment_id\}/);
+  // The next turn has no images, so it uses the plain JSON call; the files list stays in the prompt.
+  reply(claudeDir, 2, "ok");
+  await answer(env, "c1", "and now?", fetch);
+  assert.equal(flag(claudeDir, 2, "--output-format"), "json");
+  assert.match(stdin(claudeDir, 2), new RegExp(SHOT.id));
+});
+
+test("when the model fails with an image, it is asked again without it and the owner is told", async () => {
+  const { env, claudeDir } = await setup();
+  reply(claudeDir, 2, "Answered from the name.");
+  const { answer } = await core();
+  const r = await answer({ ...env, FAKE_CLAUDE_MODE: "fail_stream" }, "c1", "look", fetch, { files: [{ ...SHOT, data: SHOT_DATA }] });
+  assert.equal(calls(claudeDir), 2);
+  assert.equal(flag(claudeDir, 2, "--output-format"), "json");
+  assert.match(r.reply, /could not view the image/);
+  assert.match(r.reply, /Answered from the name\./);
+});
+
+test("create_job with attachments: held with the ids and footer; yes creates it and returns attach plus one line per file", async () => {
+  const { t, hub, env, claudeDir } = await setup();
+  setAccessToken(t.env);
+  const { answer, ATTACHMENTS_FOOTER } = await core();
+  reply(claudeDir, 1, "Ready.", [{ name: "create_job", args: { repo: "personal-planner", path: ".", title: "Fix the chat bug", prompt: "See the screenshot.", attachments: [SHOT.id, DOC.id] } }]);
+  const held = await answer(env, "c1", "make a job with these", fetch, { files: [{ ...SHOT, data: SHOT_DATA }, DOC] });
+  assert.equal(held.attach, undefined);
+  assert.ok(held.reply.includes(`> ${ATTACHMENTS_FOOTER} screenshot.png (${SHOT.id}), notes.pdf (${DOC.id})`), held.reply);
+  assert.equal(hub.requests.filter((q) => q.path === "/v1/jobs").length, 0);
+  const done = await answer(env, "c1", "yes", fetch);
+  const sent = hub.requests.find((q) => q.path === "/v1/jobs")!.body as { prompt: string };
+  assert.ok(sent.prompt.endsWith(`\n\n${ATTACHMENTS_FOOTER} screenshot.png (${SHOT.id}), notes.pdf (${DOC.id})`));
+  assert.deepEqual(done.attach, [{ attachment_id: SHOT.id, job_id: "j-1" }, { attachment_id: DOC.id, job_id: "j-1" }]);
+  assert.ok(done.reply.includes('Attached screenshot.png to job "Fix the chat bug" (j-1).'));
+  assert.ok(done.reply.includes('Attached notes.pdf to job "Fix the chat bug" (j-1).'));
+});
+
+test("attach_file links a sent file to an existing job (looked up on the hub) with one line", async () => {
+  const { t, hub, env, claudeDir } = await setup();
+  setAccessToken(t.env);
+  const route = hub.route;
+  hub.route = (m, p, b) => (m === "GET" && p === "/v1/jobs" ? [200, [{ id: "j-9", title: "Planner \u202ebug", state: "qualifying" }]] : route(m, p, b));
+  const { answer } = await core();
+  reply(claudeDir, 1, "Done.", [{ name: "attach_file", args: { job_id: "j-9", attachment_id: SHOT.id } }]);
+  const r = await answer(env, "c1", "attach this to j-9", fetch, { files: [{ ...SHOT, data: SHOT_DATA }] });
+  assert.deepEqual(r.attach, [{ attachment_id: SHOT.id, job_id: "j-9" }]);
+  assert.ok(r.reply.includes('Attached screenshot.png to job "Planner bug" (j-9).'), r.reply);
+  // An unknown job is refused and links nothing.
+  reply(claudeDir, 2, "Done.", [{ name: "attach_file", args: { job_id: "j-404", attachment_id: SHOT.id } }]);
+  const r2 = await answer(env, "c1", "attach it to j-404", fetch);
+  assert.equal(r2.attach, undefined);
+  assert.match(r2.reply, /Refused attach_file: job j-404 was not found/);
+});
+
+test("a file id the owner never sent is refused for attach_file and create_job", async () => {
+  const { t, hub, env, claudeDir } = await setup();
+  setAccessToken(t.env);
+  const { answer } = await core();
+  const never = "c".repeat(32);
+  reply(claudeDir, 1, "Done.", [
+    { name: "attach_file", args: { job_id: "j-1", attachment_id: never } },
+    { name: "create_job", args: { repo: "ops-hub", path: ".", title: "X", prompt: "Y", attachments: [never] } },
+  ]);
+  const r = await answer(env, "c1", "attach", fetch, { files: [SHOT] });
+  assert.equal(r.attach, undefined);
+  assert.equal((r.reply.match(/is not a file the owner sent/g) ?? []).length, 2, r.reply);
+  assert.equal(hub.requests.length, 0);
+  // and nothing was held
+  reply(claudeDir, 2, "Nothing held.");
+  assert.equal((await answer(env, "c1", "yes", fetch)).attach, undefined);
+  assert.equal(calls(claudeDir), 2);
+});
+
+test("a replayed message_id returns the same attach without running again", async () => {
+  const { t, hub, env, claudeDir } = await setup();
+  setAccessToken(t.env);
+  const route = hub.route;
+  hub.route = (m, p, b) => (m === "GET" && p === "/v1/jobs" ? [200, [{ id: "j-9", title: "T" }]] : route(m, p, b));
+  const { answerOnce } = await core();
+  reply(claudeDir, 1, "Done.", [{ name: "attach_file", args: { job_id: "j-9", attachment_id: SHOT.id } }]);
+  const first = await answerOnce(env, "c1", "m-1", "attach", fetch, [SHOT]);
+  const again = await answerOnce(env, "c1", "m-1", "attach", fetch, [SHOT]);
+  assert.deepEqual(again, first);
+  assert.deepEqual(first.attach, [{ attachment_id: SHOT.id, job_id: "j-9" }]);
+  assert.equal(calls(claudeDir), 1);
+});
+
+test("the prompt names attachments and nothing says they are unfinished", async () => {
+  const { ATTACHMENTS_HELP } = await core();
+  assert.match(ATTACHMENTS_HELP, /Attachments work/);
+  const phrase = ["still", "being", "built"].join(" ");
+  const { spawnSync } = await import("node:child_process");
+  const g = spawnSync("git", ["grep", "-il", phrase, "--", "."], { encoding: "utf8", cwd: join(import.meta.dirname, "..") });
+  assert.equal(g.status, 1, `found in: ${g.stdout}`); // git grep exits 1 when nothing matches
+});
