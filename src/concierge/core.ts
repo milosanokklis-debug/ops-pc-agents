@@ -253,7 +253,7 @@ async function run(ctx: Ctx, a: Action): Promise<string[]> {
       if (path.split("/").includes("..")) throw new Refused("path may not contain ..");
       const job: JobInput = {
         lane: g.lane === undefined ? "personal" : oneOf(g.lane, "lane", ["personal", "work"] as const),
-        repo: str(g.repo, "repo", 100),
+        repo: repoName(str(g.repo, "repo", 200), ctx.env),
         path,
         title: clean(str(g.title, "title", 200)),
         // Format and control characters (but newlines) are dropped, so the prompt shown for confirmation is exactly the one that runs.
@@ -313,6 +313,28 @@ export async function answer(env: Env, conversationId: string, text: string, f: 
   } finally {
     store.close();
   }
+}
+
+/** The GitHub accounts a job may name: OPS_PC_GITHUB_OWNERS (comma list), else the owner's own account. */
+function githubOwners(env: Env): string[] {
+  return (env.OPS_PC_GITHUB_OWNERS || "milosanokklis-debug").split(",").map((o) => o.trim().toLowerCase()).filter(Boolean);
+}
+
+/** `name`, `owner/name`, `https://github.com/owner/name(.git)` become the bare repo name; a foreign owner is refused. */
+export function repoName(raw: string, env: Env): string {
+  let v = raw.trim().replace(/\/+$/, "");
+  const url = /^https:\/\/github\.com\/(.+)$/i.exec(v);
+  if (url) v = url[1];
+  else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) throw new Refused("repo must be a repo name, owner/name or a github.com URL");
+  v = v.replace(/\.git$/i, "");
+  const parts = v.split("/");
+  if (parts.length > 2) throw new Refused("repo must be a repo name, owner/name or a github.com URL");
+  if (parts.length === 2) {
+    if (!githubOwners(env).includes(parts[0].toLowerCase())) throw new Refused(`repo owner ${clean(parts[0])} is not one of your GitHub accounts`);
+    v = parts[1];
+  }
+  if (!/^[A-Za-z0-9._-]+$/.test(v) || v === "." || v === "..") throw new Refused("repo must be a repo name");
+  return v;
 }
 
 /** Runs one action; a refusal or a hub error becomes a line in the reply instead of failing the turn. */
