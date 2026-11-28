@@ -292,7 +292,7 @@ async function run(ctx: Ctx, a: Action): Promise<string[]> {
         prompt: str(g.prompt, "prompt", 8000).replace(/\p{Cf}+/gu, "").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, " "),
         idempotency_key: `concierge-${randomUUID()}`,
       };
-      if (!/^[A-Za-z0-9._-]+$/.test(job.repo)) throw new Refused("repo must be a repo name");
+      if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(job.repo)) throw new Refused("repo must be a repo name");
       if (ctx.print) return [`Job ${clean(job.title)}: ${PRINT}, not held.`];
       ctx.store.setState(AGENT, `hold:${ctx.id}`, JSON.stringify({ job, at: Date.now() }));
       // The owner sees the whole prompt before saying yes: the model wrote it and may have read injected hub text.
@@ -352,7 +352,7 @@ function githubOwners(env: Env): string[] {
   return (env.OPS_PC_GITHUB_OWNERS || "milosanokklis-debug").split(",").map((o) => o.trim().toLowerCase()).filter(Boolean);
 }
 
-/** `name`, `owner/name`, `https://github.com/owner/name(.git)` become the bare repo name; a foreign owner is refused. */
+/** `name`, `owner/name`, `https://github.com/owner/name(.git)` become `owner/name` (a bare name gets the first OPS_PC_GITHUB_OWNERS account, the owner's own by default; the listener needs owner/name); a foreign owner is refused. */
 export function repoName(raw: string, env: Env): string {
   let v = raw.trim();
   const url = /^https:\/\/github\.com\/(.+)$/i.exec(v);
@@ -361,12 +361,15 @@ export function repoName(raw: string, env: Env): string {
   v = v.replace(/\.git$/i, "");
   const parts = v.split("/");
   if (parts.length > 2) throw new Refused("repo must be a repo name, owner/name or a github.com URL");
+  const owners = githubOwners(env);
+  let owner = owners[0] ?? "milosanokklis-debug";
   if (parts.length === 2) {
-    if (!githubOwners(env).includes(parts[0].toLowerCase())) throw new Refused(`repo owner ${clean(parts[0])} is not one of your GitHub accounts`);
+    if (!owners.includes(parts[0].toLowerCase())) throw new Refused(`repo owner ${clean(parts[0])} is not one of your GitHub accounts`);
+    [owner] = parts;
     v = parts[1];
   }
   if (!/^[A-Za-z0-9._-]+$/.test(v) || v === "." || v === "..") throw new Refused("repo must be a repo name");
-  return v;
+  return `${owner}/${v}`;
 }
 
 /** Runs one action; a refusal or a hub error becomes a line in the reply instead of failing the turn. */
