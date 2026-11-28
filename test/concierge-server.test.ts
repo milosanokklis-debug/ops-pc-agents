@@ -435,3 +435,61 @@ test("AC-2.2 concierge status says where the Claude token comes from, never the 
   await main(["concierge", "status"], io);
   assert.match(io.lines.join("\n"), /claude token: .*chmod 600/);
 });
+
+// Made-up image bytes: a real PNG signature, then filler.
+const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const png = (bytes: number) => Buffer.concat([PNG_SIG, Buffer.alloc(bytes - PNG_SIG.length, 7)]);
+const FILE_ID = "0123456789abcdef0123456789abcdef";
+const file = (bytes: Buffer, over: Record<string, unknown> = {}) => ({ id: FILE_ID, name: "screen.png", mime: "image/png", size: bytes.length, data: bytes.toString("base64"), ...over });
+
+test("POST /message: a 3 MB PNG inline is accepted and reaches the model's stdin", async () => {
+  const s0 = await setup();
+  const s = await serve(s0.env, s0.f);
+  const img = png(3 * 1024 * 1024);
+  const res = await post(s.url, "/message", { conversation_id: "c1", text: "look", attachments: [file(img)] }, await jwt(s0.key, {}));
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.equal(modelCalls(s0.claudeDir), 1);
+  assert.ok(readFileSync(join(s0.claudeDir, "stdin"), "utf8").includes(img.toString("base64")));
+});
+
+test("POST /message: bad attachments get 400 and no model call", async () => {
+  const s0 = await setup();
+  const s = await serve(s0.env, s0.f);
+  const token = await jwt(s0.key, {});
+  const big = png(5 * 1024 * 1024 + 1);
+  const pdf = Buffer.from("%PDF-1.7 made up");
+  const bad: [string, unknown][] = [
+    ["over 5 MB", [file(big)]],
+    ["non-image data", [file(pdf, { name: "a.pdf", mime: "application/pdf" })]],
+    ["png mime, not png bytes", [file(pdf)]],
+    ["not base64", [file(png(100), { data: "!!!not base64!!!" })]],
+    ["size differs from data", [file(png(100), { size: 99 })]],
+    ["bad id", [file(png(100), { id: "../etc/passwd" })]],
+    ["uppercase id", [file(png(100), { id: FILE_ID.toUpperCase() })]],
+    ["five images", Array.from({ length: 5 }, (_, i) => file(png(100), { id: FILE_ID.slice(0, 31) + i }))],
+    ["not a list", { id: FILE_ID }],
+  ];
+  for (const [why, attachments] of bad) {
+    const res = await post(s.url, "/message", { conversation_id: "c1", text: "look", attachments }, token);
+    assert.equal(res.status, 400, why);
+  }
+  assert.equal(modelCalls(s0.claudeDir), 0);
+});
+
+test("POST /message: a non-image file without data is accepted as metadata", async () => {
+  const s0 = await setup();
+  const s = await serve(s0.env, s0.f);
+  const res = await post(s.url, "/message", { conversation_id: "c1", text: "see the pdf", attachments: [{ id: FILE_ID, name: "a.pdf", mime: "application/pdf", size: 1234 }] }, await jwt(s0.key, {}));
+  assert.equal(res.status, 200);
+  assert.ok(!readFileSync(join(s0.claudeDir, "argv"), "utf8").includes("stream-json"));
+});
+
+test("POST /speak and /run/email keep the 64 KB body limit", async () => {
+  const s0 = await setup();
+  const s = await serve(s0.env, s0.f);
+  const token = await jwt(s0.key, {});
+  for (const path of ["/speak", "/run/email"]) {
+    const res = await post(s.url, path, { text: "x".repeat(1024 * 1024) }, token);
+    assert.equal(res.status, 400, path);
+  }
+});
