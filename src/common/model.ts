@@ -5,7 +5,7 @@
 // The child gets no tools, no MCP servers and no project settings: its input (mail, pages) is untrusted.
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { paths, type Env } from "./paths.ts";
 
 export class ModelError extends Error {}
@@ -26,11 +26,17 @@ export interface ModelCall<T> {
 const DEFAULT_MODEL = "sonnet";
 const DEFAULT_TIMEOUT_MS = 300_000;
 
+function keyringTimeout(env: Env): number {
+  const n = Number(env.OPS_PC_KEYRING_TIMEOUT_MS);
+  return Number.isFinite(n) && n > 0 && n <= 60_000 ? n : 5000;
+}
+
 export type TokenSource = "keyring" | "env" | "file";
 
 /** Where the no-keyring token file lives: ${XDG_CONFIG_HOME:-~/.config}/ops/claude-token (ops-controller's setup.sh writes it). */
 export function tokenFilePath(env: Env): string {
-  return join(env.XDG_CONFIG_HOME || join(env.HOME || env.USERPROFILE || ".", ".config"), "ops", "claude-token");
+  const xdg = env.XDG_CONFIG_HOME && isAbsolute(env.XDG_CONFIG_HOME) ? env.XDG_CONFIG_HOME : "";
+  return join(xdg || join(env.HOME || env.USERPROFILE || ".", ".config"), "ops", "claude-token");
 }
 
 /** The subscription token and where it came from: keyring, then CLAUDE_CODE_OAUTH_TOKEN, then the 0600 file. Never logs the value. */
@@ -39,7 +45,7 @@ export function subscriptionToken(env: Env): { token: string; source: TokenSourc
     env: env as NodeJS.ProcessEnv,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
-    timeout: Number(env.OPS_PC_KEYRING_TIMEOUT_MS) || 5000,
+    timeout: keyringTimeout(env),
   });
   if (!r.error && r.status === 0 && r.stdout.trim()) return { token: r.stdout.trim(), source: "keyring" };
   if (env.CLAUDE_CODE_OAUTH_TOKEN?.trim()) return { token: env.CLAUDE_CODE_OAUTH_TOKEN.trim(), source: "env" };
@@ -58,7 +64,8 @@ export function subscriptionToken(env: Env): { token: string; source: TokenSourc
   } catch {
     throw new ModelError(`could not read ${f}`);
   }
-  return token ? { token, source: "file" } : null;
+  if (!token) throw new ModelError(`${f} is empty`);
+  return { token, source: "file" };
 }
 
 function childEnv(env: Env): NodeJS.ProcessEnv {
