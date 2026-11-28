@@ -349,7 +349,8 @@ export async function answer(env: Env, conversationId: string, text: string, f: 
 
 /** The GitHub accounts a job may name: OPS_PC_GITHUB_OWNERS (comma list), else the owner's own account. */
 function githubOwners(env: Env): string[] {
-  return (env.OPS_PC_GITHUB_OWNERS || "milosanokklis-debug").split(",").map((o) => o.trim().toLowerCase()).filter(Boolean);
+  const listed = (env.OPS_PC_GITHUB_OWNERS ?? "").split(",").map((o) => o.trim().toLowerCase()).filter(Boolean);
+  return listed.length ? listed : ["milosanokklis-debug"];
 }
 
 /** `name`, `owner/name`, `https://github.com/owner/name(.git)` become `owner/name` (a bare name gets the first OPS_PC_GITHUB_OWNERS account, the owner's own by default; the listener needs owner/name); a foreign owner is refused. */
@@ -362,7 +363,7 @@ export function repoName(raw: string, env: Env): string {
   const parts = v.split("/");
   if (parts.length > 2) throw new Refused("repo must be a repo name, owner/name or a github.com URL");
   const owners = githubOwners(env);
-  let owner = owners[0] ?? "milosanokklis-debug";
+  let owner = owners[0];
   if (parts.length === 2) {
     if (!owners.includes(parts[0].toLowerCase())) throw new Refused(`repo owner ${clean(parts[0])} is not one of your GitHub accounts`);
     [owner] = parts;
