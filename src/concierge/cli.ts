@@ -6,7 +6,7 @@ import { openStore } from "../common/store.ts";
 import { secretStore } from "../common/secrets.ts";
 import { accessConfig } from "./access.ts";
 import { ACCESS_ID, ACCESS_SECRET, AGENT, answer } from "./core.ts";
-import { DEFAULT_PORT, startServer } from "./server.ts";
+import { conciergePort, startServer } from "./server.ts";
 
 const USAGE = "usage: ops-pc concierge ask [--print] [--conversation <id>] <text> | serve | status | setup-token";
 
@@ -75,7 +75,7 @@ function status(io: Io): number {
     io.out(`claude token: ${claudeTokenLine(env)}`);
     io.out(`access team: ${env.OPS_PC_ACCESS_TEAM || "not set (OPS_PC_ACCESS_TEAM)"}`);
     io.out(`access aud: ${env.OPS_PC_CONCIERGE_AUD || "not set (OPS_PC_CONCIERGE_AUD)"}`);
-    io.out(`port: 127.0.0.1:${env.OPS_PC_CONCIERGE_PORT || DEFAULT_PORT}`);
+    io.out(`port: 127.0.0.1:${conciergePort(env)}`);
     return 0;
   } finally {
     store.close();

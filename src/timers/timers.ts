@@ -7,8 +7,8 @@ import { join, resolve } from "node:path";
 import type { Io } from "../common/io.ts";
 import type { Env } from "../common/paths.ts";
 
-const REPO = resolve(import.meta.dirname, "..", "..");
-const BIN = join(REPO, "bin", "ops-pc");
+export const REPO = resolve(import.meta.dirname, "..", "..");
+export const BIN = join(REPO, "bin", "ops-pc");
 
 /** Each feed and its OnCalendar lines (systemd calendar syntax, local time unless OPS_PC_TZ is set). */
 export const SCHEDULE: Record<string, string[]> = {
@@ -27,7 +27,17 @@ export function unitDir(env: Env): string {
 }
 
 /** systemd reads % as a specifier: write it as %%. */
-const lit = (s: string) => s.replace(/%/g, "%%");
+export const lit = (s: string) => s.replace(/%/g, "%%");
+
+/** The [Service] lines every ops-pc unit shares: the checkout, the user's PATH at install time, and ExecStart. */
+export function serviceLines(env: Env, command: string): string[] {
+  return [
+    `WorkingDirectory=${lit(REPO)}`,
+    // The user's PATH at install time, so node, claude and secret-tool are found.
+    ...(env.PATH ? [`Environment="PATH=${lit(env.PATH)}"`] : []),
+    `ExecStart=${/\s/.test(BIN) ? `"${lit(BIN)}"` : lit(BIN)} ${command}`,
+  ];
+}
 
 export function units(env: Env): Unit[] {
   const tz = env.OPS_PC_TZ ? ` ${env.OPS_PC_TZ}` : "";
@@ -41,10 +51,7 @@ export function units(env: Env): Unit[] {
         "",
         "[Service]",
         "Type=oneshot",
-        `WorkingDirectory=${lit(REPO)}`,
-        // The user's PATH at install time, so node, claude and secret-tool are found.
-        ...(env.PATH ? [`Environment="PATH=${lit(env.PATH)}"`] : []),
-        `ExecStart=${/\s/.test(BIN) ? `"${lit(BIN)}"` : lit(BIN)} ${feed} run`,
+        ...serviceLines(env, `${feed} run`),
         "",
       ].join("\n"),
     });

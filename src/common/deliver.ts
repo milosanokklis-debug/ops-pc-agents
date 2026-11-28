@@ -4,7 +4,7 @@
 import { deviceClient, HubError } from "@ops-hub/client";
 import type { Store } from "./store.ts";
 import type { Env } from "./paths.ts";
-import { hubSettings, loadPrivateKey } from "./device.ts";
+import { deviceLane, hubSettings, loadPrivateKey } from "./device.ts";
 
 export interface DeliverResult {
   delivered: number;
@@ -22,10 +22,12 @@ export async function deliver(store: Store, agent: string, env: Env, f: typeof f
   if (!deviceId) return { delivered: 0, pending: rows.length, error: "no device id: register the key, then run `ops-pc device set <id>`" };
   const hub = deviceClient({ baseUrl: url, deviceId, privateKey: key, fetch: f });
 
+  // The hub ties a device to one lane, so every Task goes out in this user's lane.
+  const lane = deviceLane(env);
   let delivered = 0;
   for (const r of rows) {
     try {
-      await hub.upsertTask(r.body);
+      await hub.upsertTask({ ...r.body, lane });
       store.markDelivered(r.source, r.source_id, r.version);
       delivered++;
     } catch (e) {
