@@ -145,7 +145,7 @@ Each turn is one `claude -p` call (Sonnet by default, never Haiku, no tools). Th
 | mark_progress | `POST /d/v1/tasks/<id>/progress` for `#n` in the last list, through the send outbox |
 | propose_calendar_change | `POST /d/v1/proposals`, through the send outbox |
 | answer_question | `POST /v1/questions/<id>/answer` with the Access service token |
-| create_job | `POST /v1/jobs` with the Access service token, only after the owner replies exactly `yes` or `confirm` within 30 minutes; the reply shows the whole job prompt first |
+| create_job | `POST /v1/jobs` with `flow: "v3"` then `POST /v1/jobs/<id>/submit` (draft to qualifying, where the opsctl listener picks it up), with the Access service token, only after the owner replies exactly `yes` or `confirm` within 30 minutes; the reply shows the whole job prompt first |
 | run_email_now | `systemctl --user start --no-block ops-pc-email.service` |
 
 Task titles and other hub text are shown by the code, cleaned to one line, never taken from the model's text. Conversation history is kept locally (`concierge status` says so) until the hub serves its conversation routes.
@@ -219,7 +219,7 @@ How each feed uses the model:
 | `OPS_PC_CONCIERGE_PORT`, `OPS_PC_CONCIERGE_MODEL` | config.json `concierge_port` (set by setup), else 8788; `sonnet` (any haiku model falls back to sonnet) |
 | `OPS_PC_ACCESS_TEAM`, `OPS_PC_CONCIERGE_AUD` in the service | from `~/.config/ops-pc-agents/concierge.env` (setup makes it) |
 | `OPS_PC_PERSON_URL` | the hub URL (where the concierge sends person-only calls with the service token) |
-| `OPS_PC_GITHUB_OWNERS` | comma list of GitHub accounts a concierge job may name (default `milosanokklis-debug`). `create_job` accepts `name`, `owner/name` or a `github.com` URL and sends the bare repo name; any other owner is refused |
+| `OPS_PC_GITHUB_OWNERS` | comma list of GitHub accounts a concierge job may name (default `milosanokklis-debug`). `create_job` accepts `name`, `owner/name` or a `github.com` URL and sends `owner/name` (a bare name gets the first listed account); any other owner is refused |
 | `OPS_PC_KOKORO_URL`, `OPS_PC_ELEVENLABS_URL` | `http://127.0.0.1:8880`, `https://api.elevenlabs.io` |
 
 ## Owner steps (per user)

@@ -179,15 +179,47 @@ function person(ctx: Ctx) {
   const secret = s.get(ACCESS_SECRET);
   if (!id || !secret) return null;
   // Person routes live on the hub's own host; OPS_PC_PERSON_URL only moves them (tests, a separate Access hostname).
-  return personClient({ baseUrl: ctx.env.OPS_PC_PERSON_URL || hubSettings(ctx.env).url, headers: { "CF-Access-Client-Id": id, "CF-Access-Client-Secret": secret }, fetch: ctx.f });
+  const baseUrl = ctx.env.OPS_PC_PERSON_URL || hubSettings(ctx.env).url;
+  const headers = { "CF-Access-Client-Id": id, "CF-Access-Client-Secret": secret };
+  const client = personClient({ baseUrl, headers, fetch: ctx.f });
+  return {
+    ...client,
+    // The vendored client has no submitJob yet: POST /v1/jobs/:id/submit moves a v3 draft to qualifying.
+    async submitJob(jobId: string): Promise<void> {
+      const res = await ctx.f(`${baseUrl.replace(/\/+$/, "")}/v1/jobs/${encodeURIComponent(jobId)}/submit`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: "{}" });
+      if (!res.ok) {
+        const b = (await res.json().catch(() => ({}))) as { error?: string; detail?: string };
+        throw new HubError(res.status, b.error ?? "error", b.detail ?? "");
+      }
+    },
+  };
 }
 const NOT_SET_UP = "not set up: the Cloudflare Access service token for person-only actions is missing (`ops-pc concierge setup-token`)";
 
+/** One stderr line per create_job outcome: ids and names only, never the prompt or a secret. */
+const logJob = (outcome: string, job: JobInput, id?: string) =>
+  process.stderr.write(`concierge: create_job ${outcome} job=${id ?? "-"} repo=${job.repo} lane=${job.lane}\n`);
+
+/** Creates a v3 job (the only flow the listener runs) and submits it, so it lands in qualifying. */
 async function createJob(ctx: Ctx, job: JobInput): Promise<string> {
   const p = person(ctx);
-  if (!p) return `Job "${job.title}" ${NOT_SET_UP}.`;
-  const j = await p.createJob(job);
-  return `Job started: ${job.title} (${j.id}).`;
+  if (!p) {
+    logJob("refused: access token not set up", job);
+    return `Job "${job.title}" ${NOT_SET_UP}.`;
+  }
+  let id: string | undefined;
+  try {
+    // The hub's default flow is v1, which no listener runs; ask for v3 explicitly.
+    id = (await p.createJob({ ...job, flow: "v3" } as JobInput) /* vendored 0.2.0 types lack flow; the body is sent as is */).id;
+    await p.submitJob(id);
+  } catch (e) {
+    const why = e instanceof HubError ? `hub ${e.status} ${e.error}` : e instanceof TypeError ? "hub unreachable" : "error";
+    logJob(`failed (${why}${id ? ", left as draft" : ""})`, job, id);
+    if (id) return `Job "${job.title}" was created as a draft (${id}) but could not be submitted (${why}); it is not running yet.`;
+    throw e;
+  }
+  logJob("submitted", job, id);
+  return `Job started: ${job.title} (${id}); it is queued for qualifying.`;
 }
 
 async function run(ctx: Ctx, a: Action): Promise<string[]> {
@@ -260,7 +292,7 @@ async function run(ctx: Ctx, a: Action): Promise<string[]> {
         prompt: str(g.prompt, "prompt", 8000).replace(/\p{Cf}+/gu, "").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, " "),
         idempotency_key: `concierge-${randomUUID()}`,
       };
-      if (!/^[A-Za-z0-9._-]+$/.test(job.repo)) throw new Refused("repo must be a repo name");
+      if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(job.repo)) throw new Refused("repo must be a repo name");
       if (ctx.print) return [`Job ${clean(job.title)}: ${PRINT}, not held.`];
       ctx.store.setState(AGENT, `hold:${ctx.id}`, JSON.stringify({ job, at: Date.now() }));
       // The owner sees the whole prompt before saying yes: the model wrote it and may have read injected hub text.
@@ -317,10 +349,11 @@ export async function answer(env: Env, conversationId: string, text: string, f: 
 
 /** The GitHub accounts a job may name: OPS_PC_GITHUB_OWNERS (comma list), else the owner's own account. */
 function githubOwners(env: Env): string[] {
-  return (env.OPS_PC_GITHUB_OWNERS || "milosanokklis-debug").split(",").map((o) => o.trim().toLowerCase()).filter(Boolean);
+  const listed = (env.OPS_PC_GITHUB_OWNERS ?? "").split(",").map((o) => o.trim().toLowerCase()).filter(Boolean);
+  return listed.length ? listed : ["milosanokklis-debug"];
 }
 
-/** `name`, `owner/name`, `https://github.com/owner/name(.git)` become the bare repo name; a foreign owner is refused. */
+/** `name`, `owner/name`, `https://github.com/owner/name(.git)` become `owner/name` (a bare name gets the first OPS_PC_GITHUB_OWNERS account, the owner's own by default; the listener needs owner/name); a foreign owner is refused. */
 export function repoName(raw: string, env: Env): string {
   let v = raw.trim();
   const url = /^https:\/\/github\.com\/(.+)$/i.exec(v);
@@ -329,12 +362,15 @@ export function repoName(raw: string, env: Env): string {
   v = v.replace(/\.git$/i, "");
   const parts = v.split("/");
   if (parts.length > 2) throw new Refused("repo must be a repo name, owner/name or a github.com URL");
+  const owners = githubOwners(env);
+  let owner = owners[0];
   if (parts.length === 2) {
-    if (!githubOwners(env).includes(parts[0].toLowerCase())) throw new Refused(`repo owner ${clean(parts[0])} is not one of your GitHub accounts`);
+    if (!owners.includes(parts[0].toLowerCase())) throw new Refused(`repo owner ${clean(parts[0])} is not one of your GitHub accounts`);
+    [owner] = parts;
     v = parts[1];
   }
   if (!/^[A-Za-z0-9._-]+$/.test(v) || v === "." || v === "..") throw new Refused("repo must be a repo name");
-  return v;
+  return `${owner}/${v}`;
 }
 
 /** Runs one action; a refusal or a hub error becomes a line in the reply instead of failing the turn. */
