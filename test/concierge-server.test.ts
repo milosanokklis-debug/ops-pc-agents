@@ -430,7 +430,7 @@ test("AC-2.2 concierge status says where the Claude token comes from, never the 
   assert.ok(out.includes(`claude token: file ${f}`), out);
   assert.ok(!out.includes("file-token-VALUE"));
 
-  writeFileSync(f, "file-token-VALUE\n", { mode: 0o644 });
+  chmodSync(f, 0o644);
   io = captureIo(s0.env);
   await main(["concierge", "status"], io);
   assert.match(io.lines.join("\n"), /claude token: .*chmod 600/);

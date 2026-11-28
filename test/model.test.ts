@@ -128,7 +128,7 @@ test("AC-1.2 a secret-tool that hangs does not block: the file token is used aft
   mkdirSync(hang);
   writeFileSync(join(hang, "secret-tool"), "#!/usr/bin/env bash\nexec sleep 30\n", { mode: 0o755 });
   const started = Date.now();
-  await runModel({ prompt: PROMPT, schema: SCHEMA, validate }, { ...env, PATH: `${hang}:${env.PATH}`, OPS_PC_KEYRING_TIMEOUT_MS: "300" });
+  await runModel({ prompt: PROMPT, schema: SCHEMA, validate }, { ...env, PATH: `${hang}:${t.env.PATH}`, OPS_PC_KEYRING_TIMEOUT_MS: "300" });
   assert.ok(Date.now() - started < 10_000);
   assert.match(readFileSync(join(dir, "env"), "utf8"), new RegExp(`^CLAUDE_CODE_OAUTH_TOKEN=${TOKEN_FILE_VALUE}$`, "m"));
 });
