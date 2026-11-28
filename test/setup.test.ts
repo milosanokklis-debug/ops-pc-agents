@@ -24,6 +24,7 @@ interface User {
 /** A user with a temp HOME, a fake secret-tool, and fake systemctl/loginctl that keep their state under that HOME. */
 function user(name: string): User {
   const t = testEnv();
+  t.env.OPS_PC_ACCESS_TEAM = "team-test"; // the concierge.env template takes the team from here
   const bin = join(t.root, "sysbin");
   const st = join(t.root, "systemd-state");
   mkdirSync(bin);
@@ -104,14 +105,14 @@ test("AC-3.1 two users get their own config, key, units, port and hostname", asy
   assert.equal(ca.lane, "personal");
   assert.equal(cb.lane, "work");
   assert.equal(ca.concierge_port, 8788);
-  assert.equal(ca.concierge_host, "concierge.milovonklis.cc");
+  assert.equal(ca.concierge_host, "concierge.example.com");
   // The next free port from 8789 (8789 itself unless something on this host holds it).
   assert.ok(Number.isInteger(cb.concierge_port) && cb.concierge_port >= 8789, String(cb.concierge_port));
   if (await free(8789)) assert.equal(cb.concierge_port, 8789);
-  assert.equal(cb.concierge_host, "concierge-bob.milovonklis.cc");
+  assert.equal(cb.concierge_host, "concierge-bob.example.com");
   assert.match(ra.out, /\b8788\b/);
   assert.match(rb.out, new RegExp(`\\b${cb.concierge_port}\\b`));
-  assert.match(rb.out, /concierge-bob\.milovonklis\.cc/);
+  assert.match(rb.out, /concierge-bob\.example\.com/);
 
   const ka = loadPrivateKey(a.env);
   const kb = loadPrivateKey(b.env);
@@ -213,14 +214,14 @@ test("AC-3.6 owner steps: registration, the dashboard route for a second user, t
   assert.match(nb, /lane work/);
   assert.match(nb, /public key [A-Za-z0-9+/=]{40,}/);
   assert.match(nb, /ops-pc device set/);
-  assert.match(nb, /ssh connectoion/);
-  assert.ok(nb.includes(`concierge-bob.milovonklis.cc → http://localhost:${port}`), nb);
+  assert.match(nb, /my-pc-tunnel/);
+  assert.ok(nb.includes(`concierge-bob.example.com → http://localhost:${port}`), nb);
   assert.match(nb, /OPS_PC_CONCIERGE_AUD/);
 
   const na = next(ra.out).join("\n");
   assert.match(na, /register/i);
   assert.doesNotMatch(na, /Routes/);
-  assert.match(ra.out, /concierge\.milovonklis\.cc → http:\/\/localhost:8788/);
+  assert.match(ra.out, /concierge\.example\.com → http:\/\/localhost:8788/);
 
   // Registered and the concierge env filled in: no owner step left for alice but linger-free ones.
   setDevice(a.env, "dev-a");
@@ -327,4 +328,15 @@ test("AC-3.6 an edited concierge.env restarts a running concierge on the next se
   writeFileSync(envFile, readFileSync(envFile, "utf8").replace(/^OPS_PC_CONCIERGE_AUD=.*$/m, "OPS_PC_CONCIERGE_AUD=aud-2"));
   assert.equal((await setup(a, "--lane", "personal")).rc, 0);
   assert.ok(a.calls().slice(n).includes("systemctl --user try-restart ops-pc-concierge.service"), a.calls().slice(n).join("\n"));
+});
+
+test("OPS_PC_DOMAIN sets the concierge hostname of a new setup; a bad value falls back to example.com", async () => {
+  const a = user("alice");
+  a.env.OPS_PC_DOMAIN = "zone.test";
+  await setup(a, "--lane", "personal", "--dry-run");
+  const r = await setup(a, "--lane", "personal");
+  assert.match(r.out, /hostname concierge\.zone\.test/);
+  const b = user("bob");
+  b.env.OPS_PC_DOMAIN = "bad domain!";
+  assert.match((await setup(b, "--lane", "personal")).out, /hostname concierge\.example\.com/);
 });

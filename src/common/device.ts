@@ -7,7 +7,7 @@ import { fromBase64, generateDeviceKeys, toBase64 } from "@ops-hub/client";
 import { paths, type Env } from "./paths.ts";
 import { secretStore } from "./secrets.ts";
 
-export const DEFAULT_HUB_URL = "https://hub.milovonklis.cc";
+export const DEFAULT_HUB_URL = "https://hub.example.com";
 export const KEY_ACCOUNT = "device-key";
 export const LANES = ["personal", "work"] as const;
 export type Lane = (typeof LANES)[number];
