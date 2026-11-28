@@ -322,7 +322,7 @@ function githubOwners(env: Env): string[] {
 
 /** `name`, `owner/name`, `https://github.com/owner/name(.git)` become the bare repo name; a foreign owner is refused. */
 export function repoName(raw: string, env: Env): string {
-  let v = raw.trim().replace(/\/+$/, "");
+  let v = raw.trim();
   const url = /^https:\/\/github\.com\/(.+)$/i.exec(v);
   if (url) v = url[1];
   else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) throw new Refused("repo must be a repo name, owner/name or a github.com URL");
