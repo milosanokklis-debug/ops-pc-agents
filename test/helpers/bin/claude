@@ -2,6 +2,8 @@
 # Fake `claude` for tests. Records argv (one per line), env and stdin under $FAKE_CLAUDE_DIR.
 # Call n also keeps argv-<n> and stdin-<n>, and answers reply-<n>.json when it exists, else reply.json.
 # FAKE_CLAUDE_MODE: ok (default: prints the reply as structured_output) | exit | nonjson | null | is_error
+#   | fail_stream (exit 3 when called with --output-format stream-json, ok otherwise)
+# With --output-format stream-json it prints a system line, then the result line (as the real CLI does).
 set -euo pipefail
 d="${FAKE_CLAUDE_DIR:?}"; mkdir -p "$d"
 n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/count"
@@ -9,7 +11,11 @@ printf '%s\n' "$@" > "$d/argv"; cat "$d/argv" > "$d/argv-$n"
 env > "$d/env"
 cat > "$d/stdin"; cat "$d/stdin" > "$d/stdin-$n"
 reply="$d/reply.json"; [ -f "$d/reply-$n.json" ] && reply="$d/reply-$n.json"
-case "${FAKE_CLAUDE_MODE:-ok}" in
+stream=0; grep -qx 'stream-json' "$d/argv" && stream=1
+mode="${FAKE_CLAUDE_MODE:-ok}"
+if [ "$mode" = fail_stream ]; then [ "$stream" = 1 ] && { echo "image refused" >&2; exit 3; }; mode=ok; fi
+[ "$stream" = 1 ] && echo '{"type":"system","subtype":"init"}'
+case "$mode" in
   exit) echo "boom" >&2; exit 3 ;;
   nonjson) echo "not json at all" ;;
   null) echo "null" ;;

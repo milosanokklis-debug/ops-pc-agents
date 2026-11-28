@@ -21,6 +21,16 @@ export interface ModelCall<T> {
   /** Tools the child may use (default none). Only read-only web tools are ever passed. */
   tools?: ("WebSearch" | "WebFetch")[];
   timeoutMs?: number;
+  /** Images the model sees with the prompt (base64). When set, the call uses stream-json in and out, since plain-text
+   *  stdin cannot carry them; structured_output then comes on the stream's final "result" line. */
+  images?: ModelImage[];
+}
+
+export type ImageMime = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+export interface ModelImage {
+  mime: ImageMime;
+  /** Base64 bytes. Never logged. */
+  data: string;
 }
 
 const DEFAULT_MODEL = "sonnet";
@@ -79,12 +89,32 @@ function childEnv(env: Env): NodeJS.ProcessEnv {
   return out;
 }
 
+/** One stream-json user message: the prompt as a text block, then each image as a base64 image block. */
+function userMessage(prompt: string, images: ModelImage[]): string {
+  const content = [{ type: "text", text: prompt }, ...images.map((i) => ({ type: "image", source: { type: "base64", media_type: i.mime, data: i.data } }))];
+  return JSON.stringify({ type: "user", message: { role: "user", content } }) + "\n";
+}
+
+/** The last {"type":"result"} line of a stream-json run (the other lines are progress events). */
+function resultLine(stdout: string): string {
+  const lines = stdout.split("\n").filter((l) => l.trim());
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try {
+      if ((JSON.parse(lines[i]) as { type?: unknown })?.type === "result") return lines[i];
+    } catch {
+      // not a JSON line
+    }
+  }
+  return "";
+}
+
 export async function runModel<T>(call: ModelCall<T>, env: Env): Promise<T> {
   const bin = env.OPS_PC_CLAUDE_BIN || "claude";
+  const stream = !!call.images?.length;
   const args = [
     "-p",
     "--model", call.model || env.OPS_PC_MODEL || DEFAULT_MODEL,
-    "--output-format", "json",
+    ...(stream ? ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"] : ["--output-format", "json"]),
     "--json-schema", JSON.stringify(call.schema),
     "--no-session-persistence",
     "--setting-sources", "user",
@@ -108,12 +138,12 @@ export async function runModel<T>(call: ModelCall<T>, env: Env): Promise<T> {
       else reject(new ModelError(`${bin} -p failed (${signal ? `signal ${signal}` : `exit ${code}`})`));
     });
     child.stdin.on("error", () => {});
-    child.stdin.end(call.prompt);
+    child.stdin.end(stream ? userMessage(call.prompt, call.images!) : call.prompt);
   });
 
   let parsed: { is_error?: boolean; subtype?: string; structured_output?: unknown };
   try {
-    parsed = JSON.parse(stdout);
+    parsed = JSON.parse(stream ? resultLine(stdout) : stdout);
   } catch {
     throw new ModelError(`${bin} -p printed no JSON result`);
   }
