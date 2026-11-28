@@ -294,8 +294,9 @@ for (const [form, given] of [
 test("AC-7.2 create_job refuses an owner that is not the owner's account, with a clear message and no hold", async () => {
   const { t, hub, env, claudeDir } = await setup();
   setAccessToken(t.env);
+  let n = 0;
   for (const bad of ["someone-else/personal-planner", "https://github.com/someone-else/personal-planner.git", "a/b/c", "https://example.com/milosanokklis-debug/x"]) {
-    reply(claudeDir, 1, "Ready.", [{ name: "create_job", args: { repo: bad, path: ".", title: "Fix it", prompt: "Do it." } }]);
+    reply(claudeDir, ++n, "Ready.", [{ name: "create_job", args: { repo: bad, path: ".", title: "Fix it", prompt: "Do it." } }]);
     const r = await ask(env, "c" + bad.length, "start a job");
     assert.match(r.out, /repo|account|owner/i, bad);
     assert.doesNotMatch(r.out, /Job ready/, bad);
