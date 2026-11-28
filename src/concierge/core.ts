@@ -179,15 +179,47 @@ function person(ctx: Ctx) {
   const secret = s.get(ACCESS_SECRET);
   if (!id || !secret) return null;
   // Person routes live on the hub's own host; OPS_PC_PERSON_URL only moves them (tests, a separate Access hostname).
-  return personClient({ baseUrl: ctx.env.OPS_PC_PERSON_URL || hubSettings(ctx.env).url, headers: { "CF-Access-Client-Id": id, "CF-Access-Client-Secret": secret }, fetch: ctx.f });
+  const baseUrl = ctx.env.OPS_PC_PERSON_URL || hubSettings(ctx.env).url;
+  const headers = { "CF-Access-Client-Id": id, "CF-Access-Client-Secret": secret };
+  const client = personClient({ baseUrl, headers, fetch: ctx.f });
+  return {
+    ...client,
+    // The vendored client has no submitJob yet: POST /v1/jobs/:id/submit moves a v3 draft to qualifying.
+    async submitJob(jobId: string): Promise<void> {
+      const res = await ctx.f(`${baseUrl.replace(/\/+$/, "")}/v1/jobs/${encodeURIComponent(jobId)}/submit`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: "{}" });
+      if (!res.ok) {
+        const b = (await res.json().catch(() => ({}))) as { error?: string; detail?: string };
+        throw new HubError(res.status, b.error ?? "error", b.detail ?? "");
+      }
+    },
+  };
 }
 const NOT_SET_UP = "not set up: the Cloudflare Access service token for person-only actions is missing (`ops-pc concierge setup-token`)";
 
+/** One stderr line per create_job outcome: ids and names only, never the prompt or a secret. */
+const logJob = (outcome: string, job: JobInput, id?: string) =>
+  process.stderr.write(`concierge: create_job ${outcome} job=${id ?? "-"} repo=${job.repo} lane=${job.lane}\n`);
+
+/** Creates a v3 job (the only flow the listener runs) and submits it, so it lands in qualifying. */
 async function createJob(ctx: Ctx, job: JobInput): Promise<string> {
   const p = person(ctx);
-  if (!p) return `Job "${job.title}" ${NOT_SET_UP}.`;
-  const j = await p.createJob(job);
-  return `Job started: ${job.title} (${j.id}).`;
+  if (!p) {
+    logJob("refused: access token not set up", job);
+    return `Job "${job.title}" ${NOT_SET_UP}.`;
+  }
+  let id: string | undefined;
+  try {
+    // The hub's default flow is v1, which no listener runs; ask for v3 explicitly.
+    id = (await p.createJob({ ...job, flow: "v3" } as JobInput) /* vendored 0.2.0 types lack flow; the body is sent as is */).id;
+    await p.submitJob(id);
+  } catch (e) {
+    const why = e instanceof HubError ? `hub ${e.status} ${e.error}` : e instanceof TypeError ? "hub unreachable" : "error";
+    logJob(`failed (${why}${id ? ", left as draft" : ""})`, job, id);
+    if (id) return `Job "${job.title}" was created as a draft (${id}) but could not be submitted (${why}); it is not running yet.`;
+    throw e;
+  }
+  logJob("submitted", job, id);
+  return `Job started: ${job.title} (${id}); it is queued for qualifying.`;
 }
 
 async function run(ctx: Ctx, a: Action): Promise<string[]> {
