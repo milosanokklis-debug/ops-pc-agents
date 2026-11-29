@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TaskInput } from "@ops-hub/client";
+import { openStore } from "../src/common/store.ts";
 import { main } from "../src/cli.ts";
 import { loadPrivateKey, publicKeyOf, setDevice } from "../src/common/device.ts";
 import { startFakeCanvas } from "./helpers/fake-canvas.ts";
@@ -42,10 +43,11 @@ const canvasRun = async (env: Record<string, string | undefined>) => {
 };
 const health = (hub: FakeHub): TaskInput[] => hub.calls.filter((c) => c.source_id.startsWith("feed-health:"));
 
-test("AC-3.3 a signed-out run reports one open, important feed-health task; a second failure reuses it", async () => {
+test("AC-3.3 a signed-out run reports one open, important feed-health task; a repeat sends nothing new", async () => {
   const { hub, env } = await setup();
   fc.mode = "login";
-  assert.notEqual((await canvasRun(env)).rc, 0);
+  const r1 = await canvasRun(env);
+  assert.equal(r1.rc, 0, r1.err);
   const h = health(hub);
   assert.equal(h.length, 1);
   const t = h[0];
@@ -58,17 +60,22 @@ test("AC-3.3 a signed-out run reports one open, important feed-health task; a se
   assert.match(t.title, /Canvas/);
   assert.equal(t.meta.feed_health, true);
   assert.match(String(t.meta.error), /sign/i);
-  assert.notEqual((await canvasRun(env)).rc, 0);
-  const h2 = health(hub);
-  assert.equal(h2.length, 2);
-  assert.equal(h2[1].source_id, t.source_id, "one incident while it keeps failing");
-  assert.equal(h2[1].meta.runs_failed, 2);
+  const r2 = await canvasRun(env);
+  assert.equal(r2.rc, 0, r2.err);
+  assert.equal(health(hub).length, 1, "a repeat of the same sign-in error sends nothing new to the hub");
+  const store = openStore(join((env as Record<string, string | undefined>).OPS_PC_HOME!, "state", "state.db"));
+  const inc = JSON.parse(store.getState("canvas", "health:incident")!);
+  store.close();
+  assert.equal(inc.runs_failed, 2);
+  const io = captureIo(env);
+  await main(["canvas", "status"], io);
+  assert.match(io.lines.join("\n"), /signed out/);
 });
 
 test("AC-3.4 a good run closes the incident; the next failure opens a new one", async () => {
   const { hub, env } = await setup();
   fc.mode = "login";
-  await canvasRun(env);
+  assert.equal((await canvasRun(env)).rc, 0);
   const first = health(hub)[0].source_id;
   fc.mode = "signed-in";
   const ok = await canvasRun(env);
@@ -82,7 +89,7 @@ test("AC-3.4 a good run closes the incident; the next failure opens a new one", 
   assert.equal(health(hub).length, before, "a good run with no incident sends no health task");
   await new Promise((r) => setTimeout(r, 1100));
   fc.mode = "login";
-  await canvasRun(env);
+  assert.equal((await canvasRun(env)).rc, 0);
   const again = health(hub).at(-1)!;
   assert.equal(again.status, "open");
   assert.notEqual(again.source_id, first);

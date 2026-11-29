@@ -337,5 +337,9 @@ export async function accessToken(env: Env, label: string, fetchFn: typeof fetch
     throw e instanceof TokenError ? e : new Error("token refresh failed: network error");
   }
   if (typeof t.access_token !== "string" || !t.access_token) throw new Error("token refresh failed: no access token");
+  // A refresh response may list the granted scopes; one without gmail.readonly would only fail later as a bare 403.
+  if (typeof t.scope === "string" && !t.scope.split(/\s+/).includes(GMAIL_READONLY)) {
+    throw new SignInAgainError(`token for ${label} lacks gmail.readonly; sign in again: email login ${label}`);
+  }
   return t.access_token;
 }

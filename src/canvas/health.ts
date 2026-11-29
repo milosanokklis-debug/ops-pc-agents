@@ -1,6 +1,6 @@
 // Feed health: a failed or zero-result Canvas run is reported to the hub as one important Task the website
 // shows (controller A 2, 2026-11-25). One incident per run of failures: the first failure's time names it, later
-// failures update it, and the next good run upserts it done. A later failure opens a new incident, because the
+// failures update it (reportFailure re-queues it; reportSignedOut does so only when it is new or its text changed), and the next good run upserts it done. A later failure opens a new incident, because the
 // hub never reopens a done task by upsert (contract v2.1).
 import type { TaskInput } from "@ops-hub/client";
 import type { Store } from "../common/store.ts";
@@ -41,11 +41,17 @@ function task(i: Incident, status: "open" | "done"): TaskInput {
 }
 
 /** Queues the open incident task for a failed run. `error` is this repo's fixed error text (no page content). */
-export function reportFailure(store: Store, error: string, at = new Date().toISOString()): void {
+export function reportFailure(store: Store, error: string, at = new Date().toISOString(), onlyIfChanged = false): void {
   const prev = readIncident(store);
   const i: Incident = { since: prev?.since ?? at, runs_failed: (prev?.runs_failed ?? 0) + 1, last_error: error, last_failed_at: at };
   store.setState(AGENT, INCIDENT, JSON.stringify(i));
+  if (onlyIfChanged && prev && prev.last_error === error) return;
   store.queue(AGENT, task(i, "open"));
+}
+
+/** A signed-out run: updates the counters, but queues the hub task only for a new incident or a changed error. */
+export function reportSignedOut(store: Store, error: string, at = new Date().toISOString()): void {
+  reportFailure(store, error, at, true);
 }
 
 /** After a good read: queues the open incident as done and forgets it. No incident, nothing queued. */

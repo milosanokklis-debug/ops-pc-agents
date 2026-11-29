@@ -31,7 +31,32 @@ const TIMEOUT_MS = 30_000;
 /** Threads one run may read; more fails the run (the cursor stays) instead of dropping the rest. */
 const DEFAULT_MAX_THREADS = 500;
 
-export function gmailClient(env: Env, token: string, fetchFn: typeof fetch) {
+/**
+ * Fixed text for a 401/403, from allowlisted machine codes only (error reasons, status, WWW-Authenticate's
+ * error code). The body's `message` is never used: it can quote request text.
+ */
+async function refusal(r: Response, label: string): Promise<string> {
+  const again = `sign in again: email login ${label}`;
+  if (r.status === 401) return `gmail 401: the access token was refused; ${again}`;
+  const codes: unknown[] = [];
+  try {
+    const e = ((await r.json()) as { error?: { errors?: { reason?: unknown }[]; details?: { reason?: unknown }[]; status?: unknown } }).error;
+    for (const x of [...(Array.isArray(e?.errors) ? e.errors : []), ...(Array.isArray(e?.details) ? e.details : [])]) codes.push(x?.reason);
+    codes.push(e?.status);
+  } catch {
+    // no JSON body
+  }
+  const www = r.headers.get("www-authenticate") ?? "";
+  if (/error="?insufficient_scope/i.test(www)) codes.push("insufficient_scope");
+  const has = (...names: string[]) => codes.some((c) => typeof c === "string" && names.includes(c));
+  if (has("ACCESS_TOKEN_SCOPE_INSUFFICIENT", "insufficientPermissions", "insufficient_scope")) return `gmail 403: the token lacks the gmail.readonly scope; ${again}`;
+  if (has("accessNotConfigured", "SERVICE_DISABLED")) return "gmail 403: the Gmail API is not enabled for the Google client's project";
+  if (has("rateLimitExceeded", "userRateLimitExceeded")) return "gmail 403: rate limited";
+  const other = codes.find((c): c is string => typeof c === "string" && /^[A-Za-z_]{1,64}$/.test(c));
+  return other ? `gmail 403 (${other})` : "gmail 403";
+}
+
+export function gmailClient(env: Env, token: string, fetchFn: typeof fetch, label = "<label>") {
   const max = Number(env.OPS_PC_EMAIL_MAX_THREADS) > 0 ? Number(env.OPS_PC_EMAIL_MAX_THREADS) : DEFAULT_MAX_THREADS;
   const base = endpoint(env, "OPS_PC_GMAIL_URL", "https://gmail.googleapis.com/gmail/v1").replace(/\/+$/, "");
   const get = async (path: string, params: [string, string][]): Promise<Record<string, unknown>> => {
@@ -44,6 +69,7 @@ export function gmailClient(env: Env, token: string, fetchFn: typeof fetch) {
       throw new GmailError("gmail unreachable");
     }
     // Error bodies are not passed on: they can quote request text.
+    if (r.status === 401 || r.status === 403) throw new GmailError(await refusal(r, label), r.status);
     if (!r.ok) throw new GmailError(`gmail ${r.status}`, r.status);
     return (await r.json()) as Record<string, unknown>;
   };

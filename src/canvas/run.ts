@@ -10,7 +10,7 @@ import { checkCounts, mapCourse, parseCourses, ParseError } from "./parse.ts";
 import { SignInError } from "./signin.ts";
 import { canvasSettings } from "./settings.ts";
 import { checkSignedIn } from "./cli.ts";
-import { reportFailure, reportRecovered } from "./health.ts";
+import { reportFailure, reportRecovered, reportSignedOut } from "./health.ts";
 
 const AGENT = "canvas";
 
@@ -118,13 +118,24 @@ export async function canvasRun(args: string[], io: Io): Promise<number> {
     try {
       read = await readCanvas(io.env);
     } catch (e) {
-      const known = e instanceof SignInError || e instanceof ParseError;
+      if (e instanceof SignInError) {
+        // A signed-out Canvas is a state, not a crash: exit 0 so the unit does not fail every day. The hub gets one
+        // feed-health task per incident (fixed text, no page URL); `canvas status` shows the error. Only a failed
+        // delivery of that task fails the run, so the next run retries it.
+        const error = "Canvas is signed out; run ops-pc canvas login (owner action)";
+        io.err(error);
+        if (!store) return 0;
+        reportSignedOut(store, "sign-in page: Canvas is signed out; run ops-pc canvas login");
+        const d = await deliver(store, AGENT, io.env).catch(() => null);
+        store.recordRun({ agent: AGENT, scope: AGENT, started_at: started, finished_at: new Date().toISOString(), seen: 0, delivered: d?.delivered ?? 0, error });
+        return !d || d.error || d.pending > 0 ? 1 : 0;
+      }
+      const known = e instanceof ParseError;
       // Other errors (browser crash, timeout) may carry page text: only their kind is reported.
       const error = known ? (e as Error).message : `Canvas read failed (${(e as Error)?.name ?? "error"})`;
       io.err(error);
       if (store) {
-        // The sign-in error names the page it landed on; the hub gets fixed text only.
-        reportFailure(store, e instanceof SignInError ? "sign-in page: Canvas is signed out; run ops-pc canvas login" : error);
+        reportFailure(store, error);
         const d = await deliver(store, AGENT, io.env).catch(() => null);
         store.recordRun({ agent: AGENT, scope: AGENT, started_at: started, finished_at: new Date().toISOString(), seen: 0, delivered: d?.delivered ?? 0, error });
       }

@@ -93,18 +93,43 @@ test("AC-7.2 run twice: the hub holds each task once and status shows seen and d
   await c.hub.close();
 });
 
-test("AC-7.3 a sign-in page: exit non-zero with a sign-in error, no assignment queued or delivered, status shows it", async () => {
+test("AC-7.3 a sign-in page: exit 0 with a signed-out line, no assignment queued or delivered, one hub call, status shows it", async () => {
   const c = await setup();
   fc.mode = "login";
   const r = await run(c.env, "run");
   fc.mode = "signed-in";
-  assert.notEqual(r.rc, 0);
-  assert.match(r.err, /sign-in/);
+  assert.equal(r.rc, 0, r.err);
+  assert.match(r.err, /signed out/);
   assert.equal(pending(c), 0);
   // pc-agents-more AC-3.3: only the feed-health task goes to the hub.
   assert.deepEqual(c.hub.calls.map((t) => t.source_id.split(":")[0]), ["feed-health"]);
   const s = await run(c.env, "status");
-  assert.match(s.out, /sign-in/);
+  assert.match(s.out, /signed out/);
+  await c.hub.close();
+});
+
+test("AC-7.3 signed out with the hub down: rc 1 and the task stays pending; a later run with the hub up delivers it and exits 0", async () => {
+  const c = await setup();
+  fc.mode = "login";
+  c.hub.respond = () => 500;
+  const r1 = await run(c.env, "run");
+  assert.equal(r1.rc, 1);
+  assert.equal(pending(c), 1);
+  c.hub.respond = () => null;
+  const r2 = await run(c.env, "run");
+  fc.mode = "signed-in";
+  assert.equal(r2.rc, 0, r2.err);
+  assert.equal(pending(c), 0);
+  assert.deepEqual(c.hub.calls.map((t) => t.source_id.split(":")[0]), ["feed-health"]);
+  await c.hub.close();
+});
+
+test("AC-7.3 canvas probe signed out still exits 1", async () => {
+  const c = await setup();
+  fc.mode = "login";
+  const r = await run(c.env, "probe");
+  fc.mode = "signed-in";
+  assert.equal(r.rc, 1);
   await c.hub.close();
 });
 
