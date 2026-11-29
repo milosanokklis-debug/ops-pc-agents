@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { ModelError } from "../common/model.ts";
 import { accessConfig, accessVerifier } from "./access.ts";
 import { parseAttachments } from "./files.ts";
-import { answerOnce, CONVERSATION_ID, MAX_TEXT, MESSAGE_ID, startEmailNow } from "./core.ts";
+import { answerOnce, CONVERSATION_ID_HELP, MAX_TEXT, parseConversation, MESSAGE_ID, startEmailNow } from "./core.ts";
 import { engineFromName, speak } from "../speech/speech.ts";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 
@@ -30,7 +30,14 @@ export interface Running {
   close(): Promise<void>;
 }
 
-class BadRequest extends Error {}
+class BadRequest extends Error {
+  /** `log` is what the journal gets (scrubbed); the client only sees the message. */
+  log: string;
+  constructor(message: string, log: string = message) {
+    super(message);
+    this.log = log;
+  }
+}
 
 async function readJson(req: IncomingMessage, max: number): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
@@ -95,10 +102,11 @@ export async function startServer(env: Env, f: typeof fetch = fetch, port = conc
       res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
       res.end(JSON.stringify(body));
     };
+    let path = "";
     try {
       const token = req.headers["cf-access-jwt-assertion"];
       if (!(await verify(typeof token === "string" ? token : undefined))) return send(401, { error: "unauthorized" });
-      const path = (req.url ?? "").split("?")[0];
+      path = (req.url ?? "").split("?")[0];
       if (req.method !== "POST" || (path !== "/message" && path !== "/run/email" && path !== "/speak")) return send(404, { error: "not_found" });
       const body = await readJson(req, path === "/message" ? MAX_MESSAGE_BODY : MAX_BODY);
       if (path === "/run/email") {
@@ -130,14 +138,17 @@ export async function startServer(env: Env, f: typeof fetch = fetch, port = conc
       }
       const { conversation_id: id, text, message_id: mid } = body;
       if (mid !== undefined && (typeof mid !== "string" || !MESSAGE_ID.test(mid))) throw new BadRequest("message_id must be 1 to 100 letters, digits, - or _");
-      if (typeof id !== "string" || !CONVERSATION_ID.test(id)) throw new BadRequest("conversation_id must be 1 to 64 letters, digits, - or _");
+      if (typeof id !== "string" || !parseConversation(id)) throw new BadRequest(CONVERSATION_ID_HELP, `${CONVERSATION_ID_HELP} (got ${typeof id === "string" ? scrub(id).slice(0, 80) : typeof id})`);
       if (typeof text !== "string" || !text.trim() || text.length > MAX_TEXT) throw new BadRequest(`text must be 1 to ${MAX_TEXT} characters`);
       const files = parseAttachments(body.attachments);
       if (!files.ok) throw new BadRequest(files.error);
       const r = await serial(() => answerOnce(env, id, mid as string | undefined, text, f, files.files));
       send(200, { reply: r.reply, ...(r.attach?.length ? { attach: r.attach } : {}) });
     } catch (e) {
-      if (e instanceof BadRequest) return send(400, { error: "bad_request", detail: e.message });
+      if (e instanceof BadRequest) {
+        process.stderr.write(`concierge: rejected 400 ${path} ${scrub(e.log)}\n`); // never the text, token or headers
+        return send(400, { error: "bad_request", detail: e.message });
+      }
       if (e instanceof ModelError) {
         // The reason for journalctl; a ModelError holds no secrets, and anything token-like is stripped anyway.
         process.stderr.write(`concierge: model failed: ${scrub(e.message)}\n`);
