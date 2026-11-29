@@ -60,6 +60,10 @@ export interface FakeGoogle {
   revoked: Set<string>;
   /** Extra refresh tokens and the mailbox each one signs in (its access token is "ya29.AT-<mailbox>"). */
   accounts: Map<string, string>;
+  /** Answer Gmail with this status and body (and WWW-Authenticate), for one mailbox or all. */
+  gmailRefusal?: { mailbox?: string; status: number; body: unknown; wwwAuthenticate?: string };
+  /** The scope string a refresh response reports; the full grant when unset. */
+  refreshScope?: string;
   /** Threads per mailbox name. */
   gmail: Record<string, FakeThread[]>;
   gmailRequests: GmailRequest[];
@@ -128,7 +132,7 @@ export async function startFakeGoogle(opts: FakeGoogleOptions = {}): Promise<Fak
       if (p.get("grant_type") === "refresh_token") {
         const rt = p.get("refresh_token") ?? "";
         const account = g.accounts.get(rt);
-        if (account && !g.revoked.has(rt)) return json(200, { access_token: `ya29.AT-${account}`, expires_in: 3599, token_type: "Bearer", scope: GRANTED_SCOPE });
+        if (account && !g.revoked.has(rt)) return json(200, { access_token: `ya29.AT-${account}`, expires_in: 3599, token_type: "Bearer", scope: g.refreshScope ?? GRANTED_SCOPE });
         if (rt !== REFRESH_TOKEN || g.revoked.has(rt)) return json(400, { error: "invalid_grant", error_description: "SENTINEL-DESCRIPTION " + rt });
         return json(200, { access_token: REFRESHED_TOKEN, expires_in: 3599, token_type: "Bearer", scope: GRANTED_SCOPE });
       }
@@ -140,6 +144,11 @@ export async function startFakeGoogle(opts: FakeGoogleOptions = {}): Promise<Fak
       g.gmailRequests.push({ method: req.method ?? "", path: u.pathname, q: u.searchParams.get("q"), mailbox });
       if (req.method !== "GET") return json(405, { error: { code: 405, message: "read only fake" } });
       if (!mailbox || !(mailbox in g.gmail)) return json(401, { error: { code: 401, message: "bad token" } });
+      const refusal = g.gmailRefusal;
+      if (refusal && (!refusal.mailbox || refusal.mailbox === mailbox)) {
+        res.writeHead(refusal.status, { "content-type": "application/json", ...(refusal.wwwAuthenticate ? { "www-authenticate": refusal.wwwAuthenticate } : {}) });
+        return res.end(typeof refusal.body === "string" ? refusal.body : JSON.stringify(refusal.body));
+      }
       const threads = g.gmail[mailbox];
       if (u.pathname === "/gmail/v1/users/me/threads") {
         const after = Number(/after:(\d+)/.exec(u.searchParams.get("q") ?? "")?.[1] ?? 0) * 1000;

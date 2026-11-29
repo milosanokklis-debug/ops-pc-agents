@@ -147,7 +147,8 @@ test("AC-9.2 kept threads map to email Tasks; ignore makes none; invite sets met
 test("AC-9.3 a class outside the four fails that mailbox only: error in status, cursor kept, nothing queued from it", async () => {
   const c = await setup({ threads: REPLY.threads.map((x) => (x.id === "t-s1" ? { ...x, class: "urgent" } : x)) });
   const r = await run(c.env, "run");
-  assert.notEqual(r.rc, 0);
+  assert.equal(r.rc, 0, "one mailbox failed, the other delivered: the unit does not fail");
+  assert.match(r.err, /email: 1 of 2 mailboxes failed: school/);
   assert.deepEqual([...c.hub.tasks.keys()], ["gmail|t-p1"], "the other mailbox still ran");
   const runs = db(c, (s) => s.lastRuns("email"));
   const school = runs.find((x) => x.scope === "school")!;
@@ -165,7 +166,7 @@ test("AC-9.3 a class outside the four fails that mailbox only: error in status, 
 
 test("AC-9.3 a missing class for a thread or a failed model call fails the mailbox and queues nothing", async () => {
   const c = await setup({ threads: REPLY.threads.filter((x) => x.id !== "t-s3") });
-  assert.notEqual((await run(c.env, "run")).rc, 0);
+  assert.equal((await run(c.env, "run")).rc, 0, "personal delivered");
   assert.ok(!c.hub.tasks.has("gmail|t-s1"), "partial school run delivered");
   assert.ok(c.hub.tasks.has("gmail|t-p1"));
 
@@ -244,7 +245,7 @@ test("AC-9.7 the Gmail client only issues GET requests", async () => {
 test("AC-9.1 more threads than the cap: the mailbox fails, its cursor stays, nothing from it is queued", async () => {
   const c = await setup();
   const r = await run({ ...c.env, OPS_PC_EMAIL_MAX_THREADS: "2" }, "run");
-  assert.notEqual(r.rc, 0);
+  assert.equal(r.rc, 0, "personal still delivered");
   assert.match(r.err, /school: .*more than 2 threads/);
   assert.ok(![...c.hub.tasks.keys()].some((k) => k.startsWith("gmail|t-s")), "school tasks queued");
   assert.ok(c.hub.tasks.has("gmail|t-p1"), "the other mailbox still ran");
@@ -258,8 +259,8 @@ test("AC-9.3 a failure keeps an existing cursor exactly", async () => {
   const before = db(c, (s) => s.getState("email", "cursor:school"));
   assert.ok(before);
   c.g.gmail.school.push({ id: "t-s9", messages: [{ id: "m10", at: Date.now() + 1000, from: "x <x@example.test>", subject: "New" }] });
-  // No class for t-s9 in the reply: the school run fails.
-  assert.notEqual((await run(c.env, "run")).rc, 0);
+  // No class for t-s9 in the reply: the school run fails (personal is fine, so rc 0).
+  assert.equal((await run(c.env, "run")).rc, 0);
   assert.equal(db(c, (s) => s.getState("email", "cursor:school")), before);
   c.g.revoked.add("1//RT-school");
   const r = await run(c.env, "run");
@@ -298,4 +299,80 @@ test("AC-9.5 run --print strips control characters from mail text", async () => 
   assert.equal(r.rc, 0, r.err);
   assert.doesNotMatch(r.out, /[\u0000-\u0008\u000b-\u001f\u007f]/);
   assert.match(r.out, /Hi.*there/);
+});
+
+// --- partial success and Gmail refusals ---
+
+const personalRun = (c: Ctx) => db(c, (s) => s.lastRuns("email")).find((x) => x.scope === "personal")!;
+
+test("AC-9.8 one mailbox refused with a 403: exit 0, the other delivered, the failed one named, its cursor unchanged", async () => {
+  const c = await setup();
+  assert.equal((await run(c.env, "run")).rc, 0);
+  const before = db(c, (s) => s.getState("email", "cursor:personal"));
+  c.g.gmailRefusal = { mailbox: "personal", status: 403, body: { error: { code: 403, message: "MSG-SENTINEL", errors: [{ reason: "insufficientPermissions", message: "MSG-SENTINEL" }], status: "PERMISSION_DENIED" } }, wwwAuthenticate: 'Bearer error="insufficient_scope", error_description="MSG-SENTINEL"' };
+  c.g.gmail.school.push({ id: "t-s9", messages: [{ id: "m10", at: Date.now() + 1000, from: "x <x@example.test>", subject: "New" }] });
+  setReply(c, { threads: [...REPLY.threads, { id: "t-s9", class: "deadline", important: false, due_at: null }] });
+  const r = await run(c.env, "run");
+  assert.equal(r.rc, 0, r.err);
+  assert.ok(c.hub.tasks.has("gmail|t-s9"), "school delivered");
+  assert.match(r.err, /personal: gmail 403: the token lacks the gmail\.readonly scope; sign in again: email login personal/);
+  assert.match(r.err, /email: 1 of 2 mailboxes failed: personal/);
+  assert.match((await run(c.env, "status")).out, /personal.*gmail\.readonly/);
+  assert.equal(db(c, (s) => s.getState("email", "cursor:personal")), before);
+  const all = [r.out, r.err, (await run(c.env, "status")).out, JSON.stringify(db(c, (s) => s.lastRuns("email")))].join("\n");
+  assert.ok(!all.includes("MSG-SENTINEL"), "body message leaked");
+  assert.ok(!all.includes("ya29"), "token leaked");
+  assert.match(personalRun(c).error ?? "", /gmail\.readonly/);
+});
+
+test("AC-9.8 every mailbox failing exits 1", async () => {
+  const c = await setup();
+  c.g.gmailRefusal = { status: 403, body: { error: { code: 403, errors: [{ reason: "rateLimitExceeded" }] } } };
+  const r = await run(c.env, "run");
+  assert.equal(r.rc, 1);
+  assert.match(r.err, /email: 2 of 2 mailboxes failed: school, personal/);
+  assert.match(r.err, /gmail 403: rate limited/);
+});
+
+test("AC-9.8 --print uses the same rule", async () => {
+  const c = await setup();
+  c.g.gmailRefusal = { mailbox: "personal", status: 403, body: { error: { status: "PERMISSION_DENIED" } } };
+  const r = await run(c.env, "run", "--print");
+  assert.equal(r.rc, 0, r.err);
+  assert.match(r.err, /1 of 2 mailboxes failed: personal/);
+});
+
+test("AC-9.9 accessNotConfigured and SERVICE_DISABLED name the disabled API", async () => {
+  for (const body of [{ error: { errors: [{ reason: "accessNotConfigured", message: "MSG-SENTINEL" }] } }, { error: { details: [{ reason: "SERVICE_DISABLED" }] } }]) {
+    const c = await setup();
+    c.g.gmailRefusal = { status: 403, body };
+    const r = await run(c.env, "run");
+    assert.match(r.err, /personal: gmail 403: the Gmail API is not enabled for the Google client's project/);
+    assert.ok(!r.err.includes("MSG-SENTINEL"));
+  }
+});
+
+test("AC-9.9 an unknown reason is shown only when it is a plain code; anything else is a bare 403; a 401 names the login", async () => {
+  const c = await setup();
+  c.g.gmailRefusal = { status: 403, body: { error: { errors: [{ reason: "someNewReason" }] } } };
+  assert.match((await run(c.env, "run")).err, /personal: gmail 403 \(someNewReason\)/);
+  c.g.gmailRefusal = { status: 403, body: { error: { errors: [{ reason: "MSG-SENTINEL has spaces & text" }] } } };
+  const r = await run(c.env, "run");
+  assert.match(r.err, /personal: gmail 403$/m);
+  assert.ok(!r.err.includes("MSG-SENTINEL"));
+  c.g.gmailRefusal = { status: 403, body: "not json" };
+  assert.match((await run(c.env, "run")).err, /personal: gmail 403$/m);
+  c.g.gmailRefusal = { status: 401, body: { error: { message: "MSG-SENTINEL" } } };
+  const r401 = await run(c.env, "run");
+  assert.match(r401.err, /personal: gmail 401: the access token was refused; sign in again: email login personal/);
+  assert.ok(!r401.err.includes("MSG-SENTINEL"));
+});
+
+test("AC-9.9 a refresh response without gmail.readonly is flagged before Gmail is called", async () => {
+  const c = await setup();
+  c.g.refreshScope = "openid email";
+  const r = await run(c.env, "run");
+  assert.equal(r.rc, 1);
+  assert.match(r.err, /school: token for school lacks gmail\.readonly; sign in again: email login school/);
+  assert.equal(c.g.gmailRequests.length, 0);
 });

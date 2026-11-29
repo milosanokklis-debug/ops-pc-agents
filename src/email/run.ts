@@ -81,7 +81,7 @@ interface MailboxResult {
 /** Reads one mailbox. Writes nothing; the caller commits the result. */
 async function readMailbox(m: Mailbox, store: Store, io: Io, since: number): Promise<MailboxResult> {
   const token = await accessToken(io.env, m.label, io.fetch);
-  const gmail = gmailClient(io.env, token, io.fetch);
+  const gmail = gmailClient(io.env, token, io.fetch, m.label);
   const ids = await gmail.listThreads(`after:${since}`);
   const fresh = ids.filter((id) => store.getState(AGENT, knownKey(m.label, id)) === null);
   const threads: GmailThread[] = [];
@@ -122,7 +122,8 @@ export async function emailRun(args: string[], io: Io): Promise<number> {
     return 1;
   }
   const store = openStore(paths(io.env).dbFile);
-  let failed = false;
+  // A mailbox succeeds when it was read and its delivery had no error (a delivery error counts as failed).
+  const failedLabels: string[] = [];
   try {
     for (const m of mailboxes) {
       const started = new Date();
@@ -134,7 +135,7 @@ export async function emailRun(args: string[], io: Io): Promise<number> {
         r = await readMailbox(m, store, io, since);
       } catch (e) {
         const error = failure(e);
-        failed = true;
+        failedLabels.push(m.label);
         io.err(`${m.label}: ${error}`);
         if (!print) store.recordRun({ agent: AGENT, scope: m.label, started_at: started.toISOString(), finished_at: new Date().toISOString(), seen: 0, delivered: 0, error });
         continue;
@@ -175,11 +176,13 @@ export async function emailRun(args: string[], io: Io): Promise<number> {
       store.recordRun({ agent: AGENT, scope: m.label, started_at: created, finished_at: new Date().toISOString(), seen: r.seen, delivered: d.delivered, error });
       io.out(`${m.label}: threads ${r.seen}, kept ${r.kept.length}, replied ${r.replied.length}; delivered ${d.delivered}, pending ${d.pending}`);
       if (error) {
-        failed = true;
+        failedLabels.push(m.label);
         io.err(`${m.label}: ${error}; ${d.pending} pending for the next run`);
       }
     }
-    return failed ? 1 : 0;
+    if (failedLabels.length > 0) io.err(`email: ${failedLabels.length} of ${mailboxes.length} mailboxes failed: ${failedLabels.join(", ")}`);
+    // Partial success is a good run: the unit fails only when every mailbox failed.
+    return failedLabels.length === mailboxes.length ? 1 : 0;
   } finally {
     store.close();
   }
