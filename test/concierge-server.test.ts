@@ -494,3 +494,51 @@ test("POST /speak and /run/email keep the 64 KB body limit", async () => {
     assert.equal(res.status, 400, path);
   }
 });
+
+// ---- Work Mode conversation ids over HTTP ----
+const WORK_ID = "work:milosanokklis-debug/ops-pc-agents";
+
+test("POST /message accepts the real Work Mode id, stores history under it and replays a repeated message_id", async () => {
+  const s0 = await setup();
+  const s = await serve(s0.env, s0.f);
+  const token = await jwt(s0.key, {});
+  const body = { conversation_id: WORK_ID, message_id: "m-w1", text: "[project: milosanokklis-debug/ops-pc-agents · lane: work]\nWhat needs doing?" };
+  const r = await post(s.url, "/message", body, token);
+  assert.equal(r.status, 200);
+  assert.match(((await r.json()) as { reply: string }).reply, /Here is today\./);
+  assert.equal(modelCalls(s0.claudeDir), 1);
+  const { openStore } = await import("../src/common/store.ts");
+  const { paths } = await import("../src/common/paths.ts");
+  const store = openStore(paths(s0.env).dbFile);
+  try {
+    const turns = JSON.parse(store.getState("concierge", `conv:${WORK_ID}`) ?? "[]") as { role: string }[];
+    assert.equal(turns.length, 2);
+  } finally {
+    store.close();
+  }
+  const again = await post(s.url, "/message", body, token);
+  assert.equal(again.status, 200);
+  assert.equal(modelCalls(s0.claudeDir), 1, "a replayed message_id called the model again");
+  for (const id of ["personal", "personal:abc"]) assert.equal((await post(s.url, "/message", { conversation_id: id, text: "hi" }, token)).status, 200, id);
+});
+
+test("bad Work Mode ids get 400 with no model call and one scrubbed 'rejected 400' stderr line", async () => {
+  const s0 = await setup();
+  const s = await serve(s0.env, s0.f);
+  const token = await jwt(s0.key, {});
+  const before = modelCalls(s0.claudeDir);
+  const ids = ["work:../x", "work:a/../b", "work:a/b/c", "work:/b", "work:a b/c", "personal:../x", "../x"];
+  const orig = process.stderr.write;
+  let err = "";
+  process.stderr.write = ((c: string | Uint8Array) => { err += String(c); return true; }) as typeof process.stderr.write;
+  try {
+    for (const id of ids) assert.equal((await post(s.url, "/message", { conversation_id: id, text: "SECRET-MESSAGE-TEXT" }, token)).status, 400, id);
+  } finally {
+    process.stderr.write = orig;
+  }
+  assert.equal(modelCalls(s0.claudeDir), before);
+  const lines = err.split("\n").filter((l) => l.includes("rejected 400"));
+  assert.equal(lines.length, ids.length, err);
+  assert.ok(lines.every((l) => l.startsWith("concierge: rejected 400 /message ")));
+  assert.doesNotMatch(err, /SECRET-MESSAGE-TEXT/);
+});

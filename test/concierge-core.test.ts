@@ -495,3 +495,160 @@ test("the prompt names attachments and nothing says they are unfinished", async 
   const g = spawnSync("git", ["grep", "-il", phrase, "--", "."], { encoding: "utf8", cwd: join(import.meta.dirname, "..") });
   assert.equal(g.status, 1, `found in: ${g.stdout}`); // git grep exits 1 when nothing matches
 });
+
+// ---- Work Mode scope: conversation ids, tag line, lane and repo ----
+type CoreMod = typeof import("../src/concierge/core.ts");
+const WORK_TAG = "[project: o/r · lane: work]";
+const OWNERS = { OPS_PC_GITHUB_OWNERS: "o, milosanokklis-debug" };
+const jobBody = (hub: FakeHub) => hub.requests.find((q) => q.method === "POST" && q.path === "/v1/jobs")?.body as { lane: string; repo: string; path: string } | undefined;
+const cj = (args: Record<string, unknown> = {}) => ({ name: "create_job", args: { title: "Fix it", prompt: "Do it.", ...args } });
+
+test("parseConversation accepts legacy, work: and personal: ids and refuses everything else", async () => {
+  const { parseConversation } = (await import("../src/concierge/core.ts")) as CoreMod;
+  const ok: [string, unknown][] = [
+    ["c1", { id: "c1" }],
+    ["personal", { id: "personal", lane: "personal" }],
+    ["personal:c1", { id: "personal:c1", lane: "personal" }],
+    ["work:milosanokklis-debug/ops-pc-agents", { id: "work:milosanokklis-debug/ops-pc-agents", lane: "work", repo: "milosanokklis-debug/ops-pc-agents" }],
+    ["work:my_org/my.repo", { id: "work:my_org/my.repo", lane: "work", repo: "my_org/my.repo" }],
+  ];
+  for (const [id, want] of ok) assert.deepEqual(parseConversation(id), want, id);
+  const bad = ["work:../x", "work:a/../b", "work:a/b/c", "work:a/..", "work:/b", "work:a/", "work:a b/c", "work:a/b\n", "work:a\\b/c", "work:.../x",
+    "personal:../x", "../x", "", "work:a%2fb/c", "work:a/b​", "work:", `work:o/${"x".repeat(199)}`, "x".repeat(65), "work:a/b\u0000"];
+  for (const id of bad) assert.equal(parseConversation(id), null, JSON.stringify(id));
+  assert.ok(parseConversation(`work:o/${"x".repeat(198)}`), "a 200-char project is fine");
+});
+
+test("question_id and job_id stay strict: a work: id is not an id", async () => {
+  const { t, hub, env, claudeDir } = await setup();
+  setAccessToken(t.env);
+  reply(claudeDir, 1, "x", [
+    { name: "answer_question", args: { question_id: "work:a/b", answer: "ok" } },
+    { name: "attach_file", args: { job_id: "work:a/b", attachment_id: "f" } },
+  ]);
+  const r = await ask(env, "c1", "go");
+  assert.match(r.out, /question_id is not an id/);
+  assert.equal(hub.requests.filter((q) => q.path.startsWith("/v1/questions")).length, 0);
+});
+
+test("a work:o/r conversation makes a work job for o/r without lane or repo from the model", async () => {
+  const { t, hub, env, claudeDir } = await setup();
+  setAccessToken(t.env);
+  const e = { ...env, ...OWNERS };
+  reply(claudeDir, 1, "Ready.", [cj()]);
+  const held = await ask(e, "work:o/r", "do the thing");
+  assert.match(held.out, /Job ready: Fix it \(o\/r, \./);
+  assert.doesNotMatch(held.out, /this thread is for/);
+  assert.equal(jobBody(hub), undefined);
+  assert.match(stdin(claudeDir, 1), /lane work and repo o\/r/);
+  assert.equal((await ask(e, "work:o/r", "yes")).rc, 0);
+  assert.deepEqual([jobBody(hub)?.lane, jobBody(hub)?.repo, jobBody(hub)?.path], ["work", "o/r", "."]);
+});
+
+test("scope wins over the model's lane and repo, and the confirmation says so", async () => {
+  const { t, hub, env, claudeDir } = await setup();
+  setAccessToken(t.env);
+  const e = { ...env, ...OWNERS };
+  reply(claudeDir, 1, "Ready.", [cj({ lane: "personal", repo: "ops-hub", path: "." })]);
+  const held = await ask(e, "work:o/r", "do the thing");
+  assert.match(held.out, /this thread is for o\/r; use the personal thread for other repos/);
+  await ask(e, "work:o/r", "yes");
+  assert.deepEqual([jobBody(hub)?.lane, jobBody(hub)?.repo], ["work", "o/r"]);
+});
+
+test("the tag line sets lane and repo in a plain conversation; no scope keeps lane personal", async () => {
+  const { t, hub, env, claudeDir } = await setup();
+  setAccessToken(t.env);
+  const e = { ...env, ...OWNERS };
+  reply(claudeDir, 1, "Ready.", [cj()]);
+  await ask(e, "c1", `${WORK_TAG}\ndo the thing`);
+  await ask(e, "c1", `${WORK_TAG}\nyes`);
+  assert.deepEqual([jobBody(hub)?.lane, jobBody(hub)?.repo], ["work", "o/r"]);
+
+  const t2 = await setup();
+  setAccessToken(t2.t.env);
+  reply(t2.claudeDir, 1, "Ready.", [cj({ repo: "ops-hub", path: "." })]);
+  await ask(t2.env, "c1", "do the thing");
+  await ask(t2.env, "c1", "yes");
+  assert.deepEqual([jobBody(t2.hub)?.lane, jobBody(t2.hub)?.repo], ["personal", "milosanokklis-debug/ops-hub"]);
+});
+
+test("the conversation id wins over a disagreeing tag, with one stderr line", async () => {
+  const { t, hub, env, claudeDir } = await setup();
+  setAccessToken(t.env);
+  const e = { ...env, ...OWNERS };
+  reply(claudeDir, 1, "Ready.", [cj()]);
+  const err = await stderrOf(async () => { await ask(e, "work:o/r", "[project: o/other · lane: work]\ndo it"); });
+  assert.equal(err.split("\n").filter((l) => /scope/.test(l)).length, 1, err);
+  await ask(e, "work:o/r", "yes");
+  assert.equal(jobBody(hub)?.repo, "o/r");
+});
+
+test("a scope owner outside OPS_PC_GITHUB_OWNERS is refused naming the setting, and nothing is held", async () => {
+  const { t, hub, env, claudeDir } = await setup();
+  setAccessToken(t.env);
+  reply(claudeDir, 1, "Ready.", [cj()]);
+  const r = await ask(env, "work:stranger/r", "do it");
+  assert.match(r.out, /stranger/);
+  assert.match(r.out, /OPS_PC_GITHUB_OWNERS/);
+  assert.doesNotMatch(r.out, /Job ready/);
+  reply(claudeDir, 2, "Yes to what?");
+  await ask(env, "work:stranger/r", "yes");
+  assert.equal(jobBody(hub), undefined);
+});
+
+test("a Work Mode yes (tag line + yes) confirms; 'yes please' does not; personal tag works too", async () => {
+  const { t, hub, env, claudeDir } = await setup();
+  setAccessToken(t.env);
+  const e = { ...env, ...OWNERS };
+  reply(claudeDir, 1, "Ready.", [cj()]);
+  await ask(e, "work:o/r", `${WORK_TAG}\ndo it`);
+  reply(claudeDir, 2, "ok");
+  await ask(e, "work:o/r", `${WORK_TAG}\nyes please`);
+  assert.equal(jobBody(hub), undefined);
+
+  reply(claudeDir, 3, "Ready.", [cj()]);
+  await ask(e, "work:o/r", `${WORK_TAG}\ndo it`);
+  const n = calls(claudeDir);
+  await ask(e, "work:o/r", `${WORK_TAG}\nyes`);
+  assert.equal(calls(claudeDir), n, "confirm called the model");
+  assert.equal(jobBody(hub)?.lane, "work");
+
+  const p = await setup();
+  setAccessToken(p.t.env);
+  reply(p.claudeDir, 1, "Ready.", [cj({ repo: "ops-hub", path: "." })]);
+  await ask(p.env, "personal", "[lane: personal]\ndo it");
+  await ask(p.env, "personal", "[lane: personal]\nyes");
+  assert.equal(jobBody(p.hub)?.lane, "personal");
+});
+
+test("no repo known: the guess is the most common repo of the lane's jobs, marked; an empty list asks a question", async () => {
+  const { t, hub, env, claudeDir } = await setup();
+  setAccessToken(t.env);
+  const e = { ...env, ...OWNERS };
+  const base = hub.route;
+  hub.route = (m, p, b) => (m === "GET" && p === "/v1/jobs"
+    ? [200, [
+        { id: "a", lane: "work", repo: "o/x", title: "t" }, { id: "b", lane: "personal", repo: "milosanokklis-debug/p", title: "t" },
+        { id: "c", lane: "work", repo: "o/y", title: "t" }, { id: "d", lane: "work", repo: "o/y", title: "t" },
+        { id: "e", lane: "work", repo: "evil/z", title: "t" }, { id: "f", lane: "work", repo: "evil/z", title: "t" }, { id: "g", lane: "work", repo: "evil/z", title: "t" },
+      ]]
+    : base(m, p, b));
+  reply(claudeDir, 1, "Ready.", [cj({ lane: "work" })]);
+  const held = await ask(e, "c1", "do it");
+  assert.match(held.out, /\(o\/y, /);
+  assert.match(held.out, /best guess from your recent work jobs; say the repo if it is wrong/);
+  await ask(e, "c1", "yes");
+  assert.deepEqual([jobBody(hub)?.lane, jobBody(hub)?.repo], ["work", "o/y"]);
+
+  const t2 = await setup();
+  setAccessToken(t2.t.env);
+  t2.hub.route = (m, p) => (m === "GET" && p === "/v1/jobs" ? [200, []] : null);
+  reply(t2.claudeDir, 1, "Ready.", [cj()]);
+  const q = await ask(t2.env, "c1", "do it");
+  assert.match(q.out, /Which repo should this job use\? Known personal repos:/);
+  assert.doesNotMatch(q.out, /Job ready/);
+  reply(t2.claudeDir, 2, "?");
+  await ask(t2.env, "c1", "yes");
+  assert.equal(jobBody(t2.hub), undefined);
+});

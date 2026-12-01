@@ -20,7 +20,40 @@ import { systemctl } from "../timers/timers.ts";
 import { deadline } from "../scholarships/run.ts";
 
 export const AGENT = "concierge";
-export const CONVERSATION_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** A plain id (question_id, job_id, legacy conversation ids). Never loosen: question_id and job_id depend on it. */
+const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** The planner's `owner/repo` grammar (neither part all dots, one slash), ASCII only, at most 200 characters. */
+const PROJECT = /^(?!\.+\/)[A-Za-z0-9_.-]+\/(?!\.+$)[A-Za-z0-9_.-]+$/;
+const validProject = (v: string) => v.length <= 200 && PROJECT.test(v);
+
+/** Where a conversation or message says it belongs: the lane and, for a work thread, its repo. */
+export interface Scope {
+  lane?: "work" | "personal";
+  repo?: string;
+}
+
+/** Accepts a legacy id, `work:<owner>/<repo>` or `personal[:<id>]`; anything else is null. The id is used as a store key
+ *  (`conv:<id>` ...) exactly as sent. It must never be used in a filesystem path: hash it first if that is ever needed. */
+export function parseConversation(id: string): ({ id: string } & Scope) | null {
+  if (SAFE_ID.test(id)) return id === "personal" ? { id, lane: "personal" } : { id };
+  if (id.startsWith("work:")) return validProject(id.slice(5)) ? { id, lane: "work", repo: id.slice(5) } : null;
+  if (id.startsWith("personal:")) return SAFE_ID.test(id.slice(9)) ? { id, lane: "personal" } : null;
+  return null;
+}
+export const CONVERSATION_ID_HELP = "conversation_id must be 1 to 64 letters, digits, - or _, or work:<owner>/<repo>, or personal:<id>";
+
+/** The planner's first line: `[project: owner/repo · lane: work]` or `[lane: personal]`. */
+function parseTag(line: string): Scope | null {
+  if (line === "[lane: personal]") return { lane: "personal" };
+  const m = /^\[project: (\S+) · lane: (work|personal)\]$/.exec(line);
+  return m && validProject(m[1]) ? { lane: m[2] as "work" | "personal", repo: m[1] } : null;
+}
+/** The tag on line 1 of a message (if well formed) and the message without that line. */
+function splitTag(text: string): { tag: Scope | null; rest: string } {
+  const nl = text.indexOf("\n");
+  const tag = parseTag(nl < 0 ? text : text.slice(0, nl));
+  return tag ? { tag, rest: nl < 0 ? "" : text.slice(nl + 1) } : { tag: null, rest: text };
+}
 export const ACCESS_ID = "access-client-id";
 export const ACCESS_SECRET = "access-client-secret";
 const MAX_TURNS = 40;
@@ -110,12 +143,12 @@ const ACTIONS_HELP = `Actions (name: args):
 - capture_task: {title, due_at?: "YYYY-MM-DD" or ISO 8601}
 - mark_progress: {task: "#n" (its number in the latest list), answer: "done" | "partly" | "not_started", minutes_left?}
 - answer_question: {question_id, answer}
-- create_job: {repo, path, title, prompt, lane?: "personal" | "work", attachments?: [file id]} (the owner must confirm it; attachments go with the job)
+- create_job: {repo?, path?, title, prompt, lane?: "personal" | "work", attachments?: [file id]} (repo defaults to the thread's repo, path to "."; the owner must confirm it; attachments go with the job)
 - attach_file: {job_id, attachment_id} (gives an existing job one of the files the owner sent)
 - propose_calendar_change: {kind: "add" | "move" | "delete" | "other", title, detail?: {}}
 - run_email_now: {} (checks the owner's email now)`;
 
-function prompt(history: Turn[], text: string, files: FileRef[]): string {
+function prompt(history: Turn[], text: string, files: FileRef[], scope: Scope): string {
   return (
     "You are the owner's concierge for their tasks and calendar. Answer briefly. Use actions to read or change things; " +
     "the app runs them and shows the results under your answer, so do not invent task names or results. " +
@@ -123,6 +156,7 @@ function prompt(history: Turn[], text: string, files: FileRef[]): string {
     ATTACHMENTS_HELP + "\n\n" +
     ACTIONS_HELP + "\n\n" +
     (files.length ? "Files the owner sent (newest last):\n" + files.map((f) => `- ${f.id} ${clean(f.name, 120)} (${clean(f.mime, 100)}, ${humanSize(f.size)})`).join("\n") + "\n\n" : "") +
+    (scope.lane ? `This thread is for lane ${scope.lane}${scope.repo ? ` and repo ${scope.repo}` : ""}; create_job uses them.\n\n` : "") +
     "Today is " + new Date().toISOString().slice(0, 10) + ".\n\n" +
     "Conversation so far (oldest first):\n" + JSON.stringify(history.map((t) => ({ role: t.role, text: t.text.slice(0, 4000) }))) + "\n\n" +
     "Owner's new message:\n" + text
@@ -187,6 +221,8 @@ interface Ctx {
   files: FileRef[];
   /** Links made this turn, returned to the website. */
   attach: Attach[];
+  /** Lane and repo of the thread, worked out here from the id or the tag line, never from the model. */
+  scope: Scope;
 }
 const PRINT = "print only: nothing sent";
 
@@ -263,6 +299,30 @@ async function createJob(ctx: Ctx, job: JobInput, files: FileRef[] = []): Promis
   return [`Job started: ${job.title} (${id}); it is queued for qualifying.`, ...link(id)].join("\n");
 }
 
+/** The most common repo of the lane's recent jobs, or a refusal that asks which repo (with the known ones). */
+async function guessRepo(ctx: Ctx, lane: string): Promise<string> {
+  const counts = new Map<string, number>();
+  const p = person(ctx);
+  if (p) {
+    try {
+      for (const j of await p.listJobs()) {
+        if (j.lane !== lane) continue;
+        try {
+          const r = repoName(String(j.repo), ctx.env);
+          counts.set(r, (counts.get(r) ?? 0) + 1);
+        } catch {
+          // a repo the owner cannot use is no candidate
+        }
+      }
+    } catch {
+      // hub unreachable: ask instead
+    }
+  }
+  const known = [...counts.keys()];
+  if (!known.length) throw new Refused(`Which repo should this job use? Known ${lane} repos: ${known.join(", ")}`);
+  return known.reduce((best, r) => (counts.get(r)! > counts.get(best)! ? r : best));
+}
+
 /** File ids the model named, each one the owner sent in this conversation. */
 function fileList(ctx: Ctx, v: unknown): FileRef[] {
   if (!Array.isArray(v) || v.length > 10) throw new Refused("attachments must be a list of file ids");
@@ -325,7 +385,7 @@ async function run(ctx: Ctx, a: Action): Promise<string[]> {
     }
     case "answer_question": {
       const qid = str(g.question_id, "question_id", 64);
-      if (!CONVERSATION_ID.test(qid)) throw new Refused("question_id is not an id");
+      if (!SAFE_ID.test(qid)) throw new Refused("question_id is not an id");
       const answer = str(g.answer, "answer", 2000);
       if (ctx.print) return [`Answer to ${qid}: ${PRINT}.`];
       const p = person(ctx);
@@ -334,11 +394,25 @@ async function run(ctx: Ctx, a: Action): Promise<string[]> {
       return [`Answered question ${qid}.`];
     }
     case "create_job": {
-      const path = str(g.path, "path", 200);
+      const path = g.path === undefined ? "." : str(g.path, "path", 200);
       if (path.split("/").includes("..")) throw new Refused("path may not contain ..");
+      // The thread's scope wins over the model for both lane and repo.
+      const lane = ctx.scope.lane ?? (g.lane === undefined ? "personal" : oneOf(g.lane, "lane", ["personal", "work"] as const));
+      const notes: string[] = [];
+      let repo: string;
+      if (ctx.scope.repo) {
+        repo = repoName(ctx.scope.repo, ctx.env);
+        const asked = g.repo === undefined ? null : (() => { try { return repoName(str(g.repo, "repo", 200), ctx.env); } catch { return ""; } })();
+        if (asked !== null && asked.toLowerCase() !== repo.toLowerCase()) notes.push(`(this thread is for ${repo}; use the personal thread for other repos)`);
+      } else if (g.repo !== undefined) {
+        repo = repoName(str(g.repo, "repo", 200), ctx.env);
+      } else {
+        repo = await guessRepo(ctx, lane);
+        notes.push(`(best guess from your recent ${lane} jobs; say the repo if it is wrong)`);
+      }
       const job: JobInput = {
-        lane: g.lane === undefined ? "personal" : oneOf(g.lane, "lane", ["personal", "work"] as const),
-        repo: repoName(str(g.repo, "repo", 200), ctx.env),
+        lane,
+        repo,
         path,
         title: clean(str(g.title, "title", 200)),
         // Format and control characters (but newlines) are dropped, so the prompt shown for confirmation is exactly the one that runs.
@@ -352,11 +426,11 @@ async function run(ctx: Ctx, a: Action): Promise<string[]> {
       if (ctx.print) return [`Job ${clean(job.title)}: ${PRINT}, not held.`];
       ctx.store.setState(AGENT, `hold:${ctx.id}`, JSON.stringify({ job, at: Date.now(), attachments: files }));
       // The owner sees the whole prompt before saying yes: the model wrote it and may have read injected hub text.
-      return [`Job ready: ${clean(job.title)} (${job.repo}, ${clean(job.path)}). Prompt:`, ...job.prompt.split("\n").map((l) => `> ${l}`), `Reply "yes" or "confirm" within 30 minutes to start it.`];
+      return [`Job ready: ${clean(job.title)} (${job.repo}, ${clean(job.path)}). Prompt:`, ...job.prompt.split("\n").map((l) => `> ${l}`), ...notes, `Reply "yes" or "confirm" within 30 minutes to start it.`];
     }
     case "attach_file": {
       const jobId = str(g.job_id, "job_id", 64);
-      if (!CONVERSATION_ID.test(jobId)) throw new Refused("job_id is not a job id");
+      if (!SAFE_ID.test(jobId)) throw new Refused("job_id is not a job id");
       const [f] = fileList(ctx, [g.attachment_id]);
       if (ctx.print) return [`Attach ${clean(f.name, 120)} to job ${jobId}: ${PRINT}.`];
       const p = person(ctx);
@@ -391,14 +465,19 @@ export interface Answer {
 
 /** Answers one owner message. Throws on a bad conversation id or a model failure. */
 export async function answer(env: Env, conversationId: string, text: string, f: typeof fetch = fetch, opts: { print?: boolean; files?: IncomingFile[] } = {}): Promise<Answer> {
-  if (!CONVERSATION_ID.test(conversationId)) throw new Error("conversation id must be 1 to 64 letters, digits, - or _");
+  const conv = parseConversation(conversationId);
+  if (!conv) throw new Error(CONVERSATION_ID_HELP);
   const store = openStore(paths(env).dbFile);
   try {
     const print = !!opts.print;
     const incoming = opts.files ?? [];
     if (!print) rememberFiles(store, conversationId, incoming);
     const files = print ? [...knownFiles(store, conversationId).filter((k) => !incoming.some((i) => i.id === k.id)), ...incoming] : knownFiles(store, conversationId);
-    const ctx: Ctx = { env, f, store, id: conversationId, print, files, attach: [] };
+    const { tag, rest } = splitTag(text);
+    // The id's scope wins over a tag that disagrees.
+    if (conv.lane && tag && (tag.lane !== conv.lane || (conv.repo && tag.repo !== conv.repo))) process.stderr.write("concierge: the conversation scope differs from the message tag; using the conversation scope\n");
+    const scope: Scope = conv.lane ? { lane: conv.lane, repo: conv.repo } : tag ?? {};
+    const ctx: Ctx = { env, f, store, id: conversationId, print, files, attach: [], scope };
     const history = localHistory(store);
     const at = () => new Date().toISOString();
     // Print-only ignores and keeps any held job.
@@ -407,12 +486,12 @@ export async function answer(env: Env, conversationId: string, text: string, f: 
     const held = stored<{ job: JobInput; at: number; attachments?: FileRef[] } | null>(raw, null);
 
     let reply: string;
-    if (held && CONFIRM.has(text.trim().toLowerCase())) {
+    if (held && CONFIRM.has(rest.trim().toLowerCase())) {
       reply = Date.now() - held.at > HOLD_MS
         ? "That job waited over 30 minutes, so it was dropped. Ask again to start it."
         : await attempt("create_job", () => createJob(ctx, held.job, held.attachments ?? []));
     } else {
-      const call = { prompt: prompt(history.load(conversationId), text, files), schema: SCHEMA, validate, model: conciergeModel(env), tools: [] as [] };
+      const call = { prompt: prompt(history.load(conversationId), text, files, scope), schema: SCHEMA, validate, model: conciergeModel(env), tools: [] as [] };
       const images = imagesOf(incoming);
       let m: ModelReply;
       let unseen = false;
@@ -454,7 +533,7 @@ export function repoName(raw: string, env: Env): string {
   const owners = githubOwners(env);
   let owner = owners[0];
   if (parts.length === 2) {
-    if (!owners.includes(parts[0].toLowerCase())) throw new Refused(`repo owner ${clean(parts[0])} is not one of your GitHub accounts`);
+    if (!owners.includes(parts[0].toLowerCase())) throw new Refused(`repo owner ${clean(parts[0])} is not one of your GitHub accounts (add it to OPS_PC_GITHUB_OWNERS)`);
     [owner] = parts;
     v = parts[1];
   }
