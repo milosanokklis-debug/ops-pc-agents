@@ -187,7 +187,7 @@ class Setup {
 
   prereqs() {
     const [maj, min] = process.versions.node.split(".").map(Number);
-    if (maj < 22 || (maj === 22 && min < 18)) throw new Stop(1, `Node ${process.versions.node} is too old; ops-pc-agents needs 22.18 or newer`);
+    if (maj < 22 || (maj === 22 && min < 18)) throw new Stop(1, `Node ${process.versions.node} is too old; ops-qol-agents needs 22.18 or newer`);
     const have = [...REQUIRED, "secret-tool", ...MACHINE_WIDE].filter((t) => onPath(this.env, t));
     this.say("prereqs", `ok: node ${process.versions.node} ${have.join(" ")}`);
     const missing = REQUIRED.filter((t) => !have.includes(t));

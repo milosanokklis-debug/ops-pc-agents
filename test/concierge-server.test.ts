@@ -496,13 +496,13 @@ test("POST /speak and /run/email keep the 64 KB body limit", async () => {
 });
 
 // ---- Work Mode conversation ids over HTTP ----
-const WORK_ID = "work:milosanokklis-debug/ops-pc-agents";
+const WORK_ID = "work:milosanokklis-debug/ops-qol-agents";
 
 test("POST /message accepts the real Work Mode id, stores history under it and replays a repeated message_id", async () => {
   const s0 = await setup();
   const s = await serve(s0.env, s0.f);
   const token = await jwt(s0.key, {});
-  const body = { conversation_id: WORK_ID, message_id: "m-w1", text: "[project: milosanokklis-debug/ops-pc-agents · lane: work]\nWhat needs doing?" };
+  const body = { conversation_id: WORK_ID, message_id: "m-w1", text: "[project: milosanokklis-debug/ops-qol-agents · lane: work]\nWhat needs doing?" };
   const r = await post(s.url, "/message", body, token);
   assert.equal(r.status, 200);
   assert.match(((await r.json()) as { reply: string }).reply, /Here is today\./);

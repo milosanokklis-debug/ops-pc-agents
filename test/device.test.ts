@@ -6,7 +6,7 @@ import { main } from "../src/cli.ts";
 import { loadPrivateKey, publicKeyOf, hubSettings, DEFAULT_HUB_URL } from "../src/common/device.ts";
 import { testEnv, captureIo } from "./helpers/env.ts";
 
-test("AC-3.1 device init stores the key under ops-pc-agents and prints public key, lane and name", async () => {
+test("AC-3.1 device init stores the key under ops-qol-agents and prints public key, lane and name", async () => {
   const t = testEnv();
   const io = captureIo(t.env);
   assert.equal(await main(["device", "init"], io), 0);
@@ -15,13 +15,13 @@ test("AC-3.1 device init stores the key under ops-pc-agents and prints public ke
   assert.ok(pub, text);
   assert.equal(Buffer.from(pub, "base64").length, 32);
   assert.match(text, /lane: personal/);
-  assert.match(text, /name: ops-pc-agents:\S+@\S+/);
+  assert.match(text, /name: ops-qol-agents:\S+@\S+/);
   const priv = loadPrivateKey(t.env);
   assert.ok(priv);
   assert.equal(await publicKeyOf(priv), pub);
   assert.ok(!text.includes(priv), "private key printed");
   const calls = t.secretCalls();
-  assert.ok(calls.some((c) => /^store service ops-pc-agents account device-key$/.test(c)), calls.join("\n"));
+  assert.ok(calls.some((c) => /^store service ops-qol-agents account device-key$/.test(c)), calls.join("\n"));
   assert.ok(calls.every((c) => !/service ops-hub\b/.test(c)), "touched the ops-hub entry: " + calls.join("\n"));
 });
 

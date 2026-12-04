@@ -54,11 +54,11 @@ function assertNoSentinels(io: Captured, extra: string[] = []) {
   for (const s of SENTINELS) assert.ok(!text.includes(s), `printed a secret value (${s.slice(0, 12)}...)`);
 }
 
-test("AC-8.1 email setup-client stores id and secret under ops-pc-agents/google-client and prints neither", async () => {
+test("AC-8.1 email setup-client stores id and secret under ops-qol-agents/google-client and prints neither", async () => {
   const t = testEnv();
   const io = captureIo(t.env, { stdin: async () => CLIENT_INPUT });
   assert.equal(await main(["email", "setup-client"], io), 0, io.errors.join("\n"));
-  assert.ok(t.secretCalls().includes("store service ops-pc-agents account google-client"), t.secretCalls().join("\n"));
+  assert.ok(t.secretCalls().includes("store service ops-qol-agents account google-client"), t.secretCalls().join("\n"));
   const stored = JSON.parse(secretStore(t.env).get("google-client")!);
   assert.equal(stored.client_id, CLIENT_ID);
   assert.equal(stored.client_secret, CLIENT_SECRET);
@@ -119,7 +119,7 @@ test("AC-8.2 email login asks for openid, email and gmail.readonly offline with 
     assert.equal(createHash("sha256").update(v).digest("base64url"), a.get("code_challenge"));
 
     assert.equal(secretStore(env).get("gmail:school"), REFRESH_TOKEN);
-    assert.ok(t.secretCalls().includes("store service ops-pc-agents account gmail:school"), t.secretCalls().join("\n"));
+    assert.ok(t.secretCalls().includes("store service ops-qol-agents account gmail:school"), t.secretCalls().join("\n"));
     assert.deepEqual(listMailboxes(env), [{ label: "school", address: "school@example.test" }]);
     const f = mailboxesFile(env);
     assert.ok(f.startsWith(env.OPS_PC_HOME!), `mailbox list not under OPS_PC_HOME: ${f}`);

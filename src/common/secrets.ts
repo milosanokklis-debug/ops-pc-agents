@@ -1,12 +1,15 @@
-// Secrets for this repo only: Linux Secret Service (secret-tool) under service "ops-pc-agents",
+// Secrets for this repo only: Linux Secret Service (secret-tool) under service "ops-qol-agents",
 // else 0600 files under <config>/secrets. OPS_PC_SECRET_STORE=auto|keychain|file forces one.
+// An entry found only under the pre-rename service "ops-pc-agents" is copied to the new service
+// on first read; the old entry is kept.
 // Values go to secret-tool on stdin, never in argv, and are never printed.
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { paths, type Env } from "./paths.ts";
 
-export const SERVICE = "ops-pc-agents";
+export const SERVICE = "ops-qol-agents";
+const LEGACY_SERVICE = "ops-pc-agents";
 
 export interface SecretStore {
   get(account: string): string | null;
@@ -29,12 +32,25 @@ export function secretStore(env: Env): SecretStore {
   const keychainLabel = (account: string) => `Secret Service (service=${SERVICE} account=${account})`;
   const tool = (args: string[], input?: string) =>
     spawnSync("secret-tool", args, { env: env as NodeJS.ProcessEnv, input, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"] });
+  const lookupIn = (service: string, account: string) => {
+    const r = tool(["lookup", "service", service, "account", account]);
+    return !r.error && r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null;
+  };
+  const store = (account: string, value: string) =>
+    tool(["store", "--label", `ops-qol-agents ${account}`, "service", SERVICE, "account", account], value);
+  const lookup = (account: string) => {
+    const value = lookupIn(SERVICE, account);
+    if (value !== null) return value;
+    const legacy = lookupIn(LEGACY_SERVICE, account);
+    if (legacy !== null) store(account, legacy);
+    return legacy;
+  };
 
   return {
     get(account) {
       if (m !== "file") {
-        const r = tool(["lookup", "service", SERVICE, "account", account]);
-        if (!r.error && r.status === 0 && r.stdout.trim()) return r.stdout.trim();
+        const value = lookup(account);
+        if (value !== null) return value;
         if (m === "keychain") return null;
       }
       const f = file(account);
@@ -42,12 +58,11 @@ export function secretStore(env: Env): SecretStore {
     },
     set(account, value) {
       if (m !== "file") {
-        const r = tool(["store", "--label", `ops-pc-agents ${account}`, "service", SERVICE, "account", account], value);
+        const r = store(account, value);
         if (!r.error && r.status === 0) return keychainLabel(account);
         if (m === "keychain") throw new Error("secret-tool store failed");
         // A keychain entry would shadow a file written now (get reads the keychain first), so stop instead.
-        const old = tool(["lookup", "service", SERVICE, "account", account]);
-        if (!old.error && old.status === 0 && old.stdout.trim()) {
+        if (lookup(account) !== null) {
           throw new Error(`secret-tool store failed and an older ${keychainLabel(account)} entry exists; unlock the keychain and retry`);
         }
       }
@@ -60,8 +75,7 @@ export function secretStore(env: Env): SecretStore {
     },
     where(account) {
       if (m !== "file") {
-        const r = tool(["lookup", "service", SERVICE, "account", account]);
-        if (!r.error && r.status === 0 && r.stdout.trim()) return keychainLabel(account);
+        if (lookup(account) !== null) return keychainLabel(account);
       }
       return `file ${file(account)}`;
     },

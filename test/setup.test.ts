@@ -124,8 +124,8 @@ test("AC-3.1 two users get their own config, key, units, port and hostname", asy
     assert.ok(existsSync(join(unitDir(u), "ops-pc-canvas.timer")));
     assert.ok(existsSync(join(unitDir(u), "ops-pc-concierge.service")));
   }
-  assert.match(rb.out, /ops-pc-agents:bob@/);
-  assert.match(ra.out, /ops-pc-agents:alice@/);
+  assert.match(rb.out, /ops-qol-agents:bob@/);
+  assert.match(ra.out, /ops-qol-agents:alice@/);
 });
 
 test("AC-3.2 a second user skips a port that is already bound and prints the one it took", async () => {
@@ -210,7 +210,7 @@ test("AC-3.6 owner steps: registration, the dashboard route for a second user, t
 
   const nb = next(rb.out).join("\n");
   assert.match(nb, /register/i);
-  assert.match(nb, /ops-pc-agents:bob@\S+/);
+  assert.match(nb, /ops-qol-agents:bob@\S+/);
   assert.match(nb, /lane work/);
   assert.match(nb, /public key [A-Za-z0-9+/=]{40,}/);
   assert.match(nb, /ops-pc device set/);

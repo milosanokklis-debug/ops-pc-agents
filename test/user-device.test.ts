@@ -23,17 +23,17 @@ async function run(env: Record<string, string | undefined>, ...args: string[]) {
   return { rc, out: io.lines.join("\n"), err: io.errors.join("\n") };
 }
 
-test("AC-1.1 device init names the device ops-pc-agents:<user>@<host>, the user cleaned like ops-controller", async () => {
+test("AC-1.1 device init names the device ops-qol-agents:<user>@<host>, the user cleaned like ops-controller", async () => {
   const t = testEnv();
   const r = await run({ ...t.env, USER: "Milo S", LOGNAME: "other" }, "device", "init");
   assert.equal(r.rc, 0, r.err);
-  assert.ok(r.out.split("\n").includes(`name: ops-pc-agents:milo-s@${HOST}`), r.out);
+  assert.ok(r.out.split("\n").includes(`name: ops-qol-agents:milo-s@${HOST}`), r.out);
 
   const t2 = testEnv();
   const r2 = await run({ ...t2.env, USER: undefined, LOGNAME: "Work.User" }, "device", "init");
   assert.equal(r2.rc, 0, r2.err);
-  assert.ok(r2.out.split("\n").includes(`name: ops-pc-agents:work.user@${HOST}`), r2.out);
-  assert.match(r2.out, /"name": "ops-pc-agents:work\.user@/);
+  assert.ok(r2.out.split("\n").includes(`name: ops-qol-agents:work.user@${HOST}`), r2.out);
+  assert.match(r2.out, /"name": "ops-qol-agents:work\.user@/);
 });
 
 test("AC-1.2 device init --lane work keeps lane work in this user's config; the default is personal", async () => {
