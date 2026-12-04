@@ -15,7 +15,7 @@ test("AC-3.1 device init stores the key under ops-qol-agents and prints public k
   assert.ok(pub, text);
   assert.equal(Buffer.from(pub, "base64").length, 32);
   assert.match(text, /lane: personal/);
-  assert.match(text, /name: ops-pc-agents:\S+@\S+/);
+  assert.match(text, /name: ops-qol-agents:\S+@\S+/);
   const priv = loadPrivateKey(t.env);
   assert.ok(priv);
   assert.equal(await publicKeyOf(priv), pub);

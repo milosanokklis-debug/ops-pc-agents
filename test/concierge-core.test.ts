@@ -509,7 +509,7 @@ test("parseConversation accepts legacy, work: and personal: ids and refuses ever
     ["c1", { id: "c1" }],
     ["personal", { id: "personal", lane: "personal" }],
     ["personal:c1", { id: "personal:c1", lane: "personal" }],
-    ["work:milosanokklis-debug/ops-pc-agents", { id: "work:milosanokklis-debug/ops-pc-agents", lane: "work", repo: "milosanokklis-debug/ops-pc-agents" }],
+    ["work:milosanokklis-debug/ops-qol-agents", { id: "work:milosanokklis-debug/ops-qol-agents", lane: "work", repo: "milosanokklis-debug/ops-qol-agents" }],
     ["work:my_org/my.repo", { id: "work:my_org/my.repo", lane: "work", repo: "my_org/my.repo" }],
   ];
   for (const [id, want] of ok) assert.deepEqual(parseConversation(id), want, id);

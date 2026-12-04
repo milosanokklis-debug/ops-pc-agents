@@ -57,3 +57,9 @@ test("migrateLegacy follows XDG dirs and is skipped when OPS_PC_HOME is set", ()
   assert.ok(lstatSync(join(root, "c", "ops-pc-agents")).isSymbolicLink());
   assert.ok(lstatSync(join(root, "c", "ops-qol-agents")).isDirectory());
 });
+
+test("package.json is named ops-qol-agents and describes the non-coding agents", () => {
+  const pkg = JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8"));
+  assert.equal(pkg.name, "ops-qol-agents");
+  assert.match(pkg.description, /non-coding agents/);
+});
