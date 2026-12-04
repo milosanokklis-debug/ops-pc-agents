@@ -1,8 +1,8 @@
 {
-  "name": "ops-pc-agents",
+  "name": "ops-qol-agents",
   "version": "0.1.0",
   "private": true,
-  "description": "PC feeds (Canvas reader, email intake) that deliver tasks to the ops-hub",
+  "description": "ops-qol-agents are non-coding agents that help the owner with everyday tasks and responsibilities (Canvas homework, Gmail and calendar, scholarships, the concierge). They are separate from the coding agents in ops-controller.",
   "type": "module",
   "engines": { "node": ">=22.18" },
   "bin": { "ops-pc": "bin/ops-pc" },

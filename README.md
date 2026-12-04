@@ -1,6 +1,8 @@
-# ops-pc-agents
+# ops-qol-agents
 
-Agents that run on the owner's PC and talk to the ops-hub:
+ops-qol-agents are non-coding agents that help the owner with everyday tasks and responsibilities (Canvas homework, Gmail and calendar, scholarships, the concierge). They are separate from the coding agents in ops-controller.
+
+They run on the owner's PC and talk to the ops-hub:
 
 - **canvas/** reads Canvas in a dedicated Chrome profile and makes one homework Task per assignment. A failed or empty run becomes one important feed-health Task, closed by the next good run.
 - **email/** reads each signed-in Gmail mailbox and makes an email Task for each thread worth acting on. An invite also becomes a calendar proposal the owner approves on the website.
@@ -16,9 +18,9 @@ Requires Node 22.18 or newer, which runs the TypeScript sources directly. `./ins
 ## Set up a user
 
 The unit is an OS user, not a PC, the same as ops-controller (its docs/owner-steps.md). Each user on a PC has their
-own config (`~/.config/ops-pc-agents`), keychain entries (device key, Google client, Gmail tokens, ElevenLabs key,
-Access token), state (`~/.local/share/ops-pc-agents`), systemd --user units, lane and hub device
-(`ops-pc-agents:<user>@<host>`). A new PC is just its first user. Two users never share any of it.
+own config (`~/.config/ops-qol-agents`), keychain entries (device key, Google client, Gmail tokens, ElevenLabs key,
+Access token), state (`~/.local/share/ops-qol-agents`), systemd --user units, lane and hub device
+(`ops-qol-agents:<user>@<host>`). A new PC is just its first user. Two users never share any of it.
 
 `./install.sh` (the same as `bin/ops-pc setup`) sets up the user who runs it. Each step checks first and is skipped when
 it is already done, so you can run it again at any time; a second run changes nothing. It writes only under your
@@ -51,13 +53,13 @@ Flags: `--lane personal|work` (required), `--user-only`, `--port <n>` (pick the 
 ### This PC (my-pc), the first user
 
 ```bash
-cd ~/code/new_ai_setup/projects/ops-pc-agents
+cd ~/code/new_ai_setup/projects/ops-qol-agents
 ./install.sh --lane personal --dry-run
 ./install.sh --lane personal
 ```
 
 The device that is registered today keeps working: its key and id do not change, and it stays lane personal. Its
-name on the website is only a label; rename it to `ops-pc-agents:<user>@my-pc` if you like.
+name on the website is only a label; rename it to `ops-qol-agents:<user>@my-pc` if you like.
 
 ### Another user on a PC (or the work PC)
 
@@ -66,29 +68,49 @@ Log in as that user, clone the kit and this repo under that user's home, and run
 ```bash
 gh auth login --hostname github.com --git-protocol https --web
 gh repo clone milosanokklis-debug/new_ai_setup ~/code/new_ai_setup
-gh repo clone milosanokklis-debug/ops-pc-agents ~/code/new_ai_setup/projects/ops-pc-agents
-cd ~/code/new_ai_setup/projects/ops-pc-agents
+gh repo clone milosanokklis-debug/ops-qol-agents ~/code/new_ai_setup/projects/ops-qol-agents
+cd ~/code/new_ai_setup/projects/ops-qol-agents
 ./install.sh --user-only --lane work --dry-run
 ./install.sh --user-only --lane work
 ```
 
 On a new work PC, the first user runs it without `--user-only`. Then the owner steps below, as that user.
 
+## Renamed from ops-pc-agents
+
+This repo was called ops-pc-agents. An existing install moves over on its own, and nothing is deleted:
+- Data dirs: the first `ops-pc` command moves `~/.config/ops-pc-agents` and `~/.local/share/ops-pc-agents` (config,
+  file-fallback secrets, `state.db`, the Chrome profile, the Canvas session) to the `ops-qol-agents` names and leaves
+  a symlink at each old path. When both the old and the new dir exist it moves nothing and warns, naming both. With
+  `OPS_PC_HOME` set nothing moves.
+- Keychain: a secret found only under the old service `ops-pc-agents` is copied to `ops-qol-agents` on first read.
+  The old entry stays.
+- The checkout: ops-controller's updater and `setup.sh` move `~/code/ops-pc-agents` to `~/code/ops-qol-agents`, leave
+  a symlink and point `origin` at the new GitHub URL (the old URL redirects).
+
+The symlinks keep anything that still uses an old path working; you can remove them once nothing does.
+
+These keep the short `ops-pc` name on purpose, because they are live state outside this repo: the `ops-pc` CLI,
+the `OPS_PC_*` environment variables, the `ops-pc-*` systemd units (`ops-pc-concierge.service`,
+`ops-pc-<feed>.timer`) and the Cloudflare Access app and service-token names (`ops-pc concierge`, `ops-pc tts`,
+`ops-pc-concierge`). Renaming them would orphan running units, saved settings and Access policies. Devices registered
+before the rename keep their `ops-pc-agents:` names; new ones get `ops-qol-agents:`.
+
 ## Commands
 
 | Command | What it touches |
 |---|---|
 | `./install.sh --lane <lane> [--user-only] [--port <n>] [--dry-run]` | `ops-pc setup`: sets up this OS user (see "Set up a user"). |
-| `ops-pc device init [--force] [--lane personal\|work]` | Makes this user's device key (hub client). The key goes to the keychain (service `ops-pc-agents`, account `device-key`), or to a 0600 file. `--lane` saves the lane in config.json (default personal). Prints the public key, lane and device name (`ops-pc-agents:<user>@<host>`) to register. Never touches ops-controller's `ops-hub` key. |
-| `ops-pc device set <id> [--url <hub>]` | Writes the device id and hub URL to `~/.config/ops-pc-agents/config.json` (0600). |
+| `ops-pc device init [--force] [--lane personal\|work]` | Makes this user's device key (hub client). The key goes to the keychain (service `ops-qol-agents`, account `device-key`), or to a 0600 file. `--lane` saves the lane in config.json (default personal). Prints the public key, lane and device name (`ops-qol-agents:<user>@<host>`) to register. Never touches ops-controller's `ops-hub` key. |
+| `ops-pc device set <id> [--url <hub>]` | Writes the device id and hub URL to `~/.config/ops-qol-agents/config.json` (0600). |
 | `ops-pc device show` | Reads the config and key. Prints the id, hub, lane and public key. |
-| `ops-pc canvas login` | Opens Chrome (headed) with the Canvas profile so the owner can sign in by hand. Saves the Canvas session cookies to `~/.local/share/ops-pc-agents/canvas-session.json` (0600). |
+| `ops-pc canvas login` | Opens Chrome (headed) with the Canvas profile so the owner can sign in by hand. Saves the Canvas session cookies to `~/.local/share/ops-qol-agents/canvas-session.json` (0600). |
 | `ops-pc canvas probe` | Opens the dashboard and one course read-only. Prints the shape of the JSON the pages loaded (paths, keys, counts; no values). Fails with a sign-in error if signed out. |
 | `ops-pc canvas run --print` | Reads Canvas read-only and prints the Tasks with counts. Writes nothing and never calls the hub. |
 | `ops-pc canvas run` | Reads Canvas and estimates new tasks (one `claude -p` call). Writes the outbox, then delivers. |
 | `ops-pc canvas status` | Reads the outbox: last run, seen, delivered, pending, error. Never calls the hub. |
 | `ops-pc email setup-client` | Reads the planner's Google client id and secret from stdin, without echo. Stores them in the keychain (account `google-client`) and never prints them. |
-| `ops-pc email login <label>` | Google sign-in for one mailbox: prints the URL and listens on the loopback redirect. Stores the refresh token in the keychain (account `gmail:<label>`) and the label and address in `~/.config/ops-pc-agents/mailboxes.json` (0600). |
+| `ops-pc email login <label>` | Google sign-in for one mailbox: prints the URL and listens on the loopback redirect. Stores the refresh token in the keychain (account `gmail:<label>`) and the label and address in `~/.config/ops-qol-agents/mailboxes.json` (0600). |
 | `ops-pc email run --print` | Reads each mailbox (Gmail GET only) and classifies new threads (`claude -p`). Prints the kept threads with class and importance. Changes no cursor or known-thread state and never calls the hub. |
 | `ops-pc email run` | As `--print`, then writes the outbox, moves each mailbox's cursor, marks replied tasks done and delivers. |
 | `ops-pc email status` | Reads the outbox and prints one line per mailbox: last run, seen, delivered, pending, error. Never calls the hub. |
@@ -104,12 +126,12 @@ On a new work PC, the first user runs it without `--user-only`. Then the owner s
 | `ops-pc concierge status` | History mode, conversations, pending sends, whether the Access service token is set, where the Claude token comes from, Access settings, port. Never calls the hub. |
 | `ops-pc concierge setup-token` | Reads an Access service token (client id and secret, two lines on stdin) into the keychain. Never prints it. |
 | `ops-pc speech say --print <text>` | Prints the engine, URL and body it would send. Sends nothing. |
-| `ops-pc speech say <text>` | Speaks with the chosen engine and saves the audio to `~/.local/share/ops-pc-agents/speech/`. |
-| `ops-pc speech engine <kokoro\|elevenlabs>` | The one setting that picks the engine (`~/.config/ops-pc-agents/speech.json`). |
+| `ops-pc speech say <text>` | Speaks with the chosen engine and saves the audio to `~/.local/share/ops-qol-agents/speech/`. |
+| `ops-pc speech engine <kokoro\|elevenlabs>` | The one setting that picks the engine (`~/.config/ops-qol-agents/speech.json`). |
 | `ops-pc speech setup-key` | Reads the ElevenLabs API key from stdin into the keychain. Never prints it. |
 | `ops-pc speech status` | Engine, whether the key is set, and the last call. |
 
-Local state lives outside the repo. The outbox, run history, cursors, known threads, estimate cache, Chrome profile and Canvas session are in `~/.local/share/ops-pc-agents/`. Settings are in `~/.config/ops-pc-agents/`. `OPS_PC_HOME` moves both, which the tests use.
+Local state lives outside the repo. The outbox, run history, cursors, known threads, estimate cache, Chrome profile and Canvas session are in `~/.local/share/ops-qol-agents/`. Settings are in `~/.config/ops-qol-agents/`. `OPS_PC_HOME` moves both, which the tests use.
 
 ## Delivery and the hub contract
 
@@ -219,7 +241,7 @@ How each feed uses the model:
 | `OPS_PC_SCHOLARSHIP_CRITERIA` | `scholarships/criteria.md` |
 | `OPS_PC_ACCESS_TEAM`, `OPS_PC_CONCIERGE_AUD` | unset: `concierge serve` refuses to start |
 | `OPS_PC_CONCIERGE_PORT`, `OPS_PC_CONCIERGE_MODEL` | config.json `concierge_port` (set by setup), else 8788; `sonnet` (any haiku model falls back to sonnet) |
-| `OPS_PC_ACCESS_TEAM`, `OPS_PC_CONCIERGE_AUD` in the service | from `~/.config/ops-pc-agents/concierge.env` (setup makes it) |
+| `OPS_PC_ACCESS_TEAM`, `OPS_PC_CONCIERGE_AUD` in the service | from `~/.config/ops-qol-agents/concierge.env` (setup makes it) |
 | `OPS_PC_PERSON_URL` | the hub URL (where the concierge sends person-only calls with the service token) |
 | `OPS_PC_GITHUB_OWNERS` | comma list of GitHub accounts a concierge job may name (default `milosanokklis-debug`). `create_job` accepts `name`, `owner/name` or a `github.com` URL and sends `owner/name` (a bare name gets the first listed account); any other owner is refused |
 | `OPS_PC_KOKORO_URL`, `OPS_PC_ELEVENLABS_URL` | `http://127.0.0.1:8880`, `https://api.elevenlabs.io` |
@@ -231,7 +253,7 @@ then setup again until it prints no `next:`. The steps, as that user:
 
 1. Device: register it on the website (Devices) with the name, lane and public key setup printed, then
    `ops-pc device set <device id>`. Until then deliveries stop with "no device id".
-2. Concierge settings: put the AUD tag of the Access app `ops-pc concierge` in `~/.config/ops-pc-agents/concierge.env`
+2. Concierge settings: put the AUD tag of the Access app `ops-pc concierge` in `~/.config/ops-qol-agents/concierge.env`
    (`OPS_PC_CONCIERGE_AUD=`), then run setup again; it starts the service ([docs/tunnel.md](docs/tunnel.md)).
 3. Second user only, tunnel: in the Cloudflare dashboard, Networking → Tunnels → `my-pc-tunnel` (on the work PC:
    `work-pc-tunnel`) → Routes: add `concierge-<user>.example.com → http://localhost:<port>` (the port setup printed),

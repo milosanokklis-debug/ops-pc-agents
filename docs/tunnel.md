@@ -38,7 +38,7 @@ Kokoro and `tts.example.com` stay with the PC's first user; a second user needs 
 ## The concierge's settings (per user)
 
 Setup writes this user's systemd unit `~/.config/systemd/user/ops-pc-concierge.service` and a settings file
-`~/.config/ops-pc-agents/concierge.env` (0600; not secrets):
+`~/.config/ops-qol-agents/concierge.env` (0600; not secrets):
 
 ```
 OPS_PC_ACCESS_TEAM=<your-team>

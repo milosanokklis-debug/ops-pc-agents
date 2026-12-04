@@ -9,9 +9,9 @@ ran=0
 if [ -f package.json ]; then
   if [ -n "${CI:-}" ] && [ -f package-lock.json ]; then npm ci --silent
   elif [ ! -d node_modules ]; then npm install --silent; fi
-  # ops-pc-agents: Node 22.18+ runs the .ts sources directly (type stripping) and has node:sqlite.
+  # ops-qol-agents: Node 22.18+ runs the .ts sources directly (type stripping) and has node:sqlite.
   node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a===22&&b>=18)?0:1)' \
-    || { echo "verify: Node $(node --version) is too old; ops-pc-agents needs Node 22.18 or newer" >&2; exit 1; }
+    || { echo "verify: Node $(node --version) is too old; ops-qol-agents needs Node 22.18 or newer" >&2; exit 1; }
   # Browser tests use Playwright's Chromium in CI (real Chrome on the owner's PC).
   if [ -n "${CI:-}" ]; then npx playwright install --with-deps chromium >/dev/null; fi
   for s in lint typecheck test; do

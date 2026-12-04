@@ -75,10 +75,10 @@ export function deviceUser(env: Env): string {
   return userName(env).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "user";
 }
 
-/** One OS user on one host is one device: `ops-pc-agents:<user>@<host>`, cleaned like ops-controller's device_name(). */
+/** One OS user on one host is one device: `ops-qol-agents:<user>@<host>`, cleaned like ops-controller's device_name(). */
 export function deviceName(env: Env): string {
   const host = hostname().split(".")[0].toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "device";
-  return `ops-pc-agents:${deviceUser(env)}@${host}`;
+  return `ops-qol-agents:${deviceUser(env)}@${host}`;
 }
 
 /** This user's lane (config.json), personal when unset. Every Task this device sends carries it. */
