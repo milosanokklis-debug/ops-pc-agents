@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { paths, type Env } from "./paths.ts";
 
 export const SERVICE = "ops-qol-agents";
-export const LEGACY_SERVICE = "ops-pc-agents";
+const LEGACY_SERVICE = "ops-pc-agents";
 
 export interface SecretStore {
   get(account: string): string | null;

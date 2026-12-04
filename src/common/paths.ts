@@ -13,7 +13,7 @@ export interface Paths {
 }
 
 const APP = "ops-qol-agents";
-export const LEGACY_APP = "ops-pc-agents";
+const LEGACY_APP = "ops-pc-agents";
 
 function xdgBases(env: Env): string[] {
   const home = env.HOME || env.USERPROFILE || ".";
@@ -48,9 +48,18 @@ export function migrateLegacy(env: Env = process.env): string[] {
       notes.push(`warning: both ${old} and ${dir} exist; using ${dir} and leaving ${old} as it is`);
       continue;
     }
-    renameSync(old, dir);
-    symlinkSync(dir, old);
-    notes.push(`moved ${old} to ${dir} (${old} is now a symlink)`);
+    try {
+      renameSync(old, dir);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT" && existsSync(dir)) continue;
+      throw new Error(`could not move ${old} to ${dir}: ${(e as Error).message}`);
+    }
+    try {
+      symlinkSync(dir, old);
+      notes.push(`moved ${old} to ${dir} (${old} is now a symlink)`);
+    } catch (e) {
+      notes.push(`warning: moved ${old} to ${dir}, but could not leave a symlink at the old path: ${(e as Error).message}`);
+    }
   }
   return notes;
 }

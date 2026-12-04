@@ -27,7 +27,7 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
   }
   const [agent, ...rest] = argv;
   try {
-    for (const note of migrateLegacy(io.env)) io.err(`ops-pc: ${note}`);
+    if (!rest.includes("--dry-run")) for (const note of migrateLegacy(io.env)) io.err(`ops-pc: ${note}`);
     if (agent === "setup") return await setupCommand(rest, io);
     if (agent === "device") return await deviceCommand(rest, io);
     if (agent === "canvas") return await canvasCommand(rest, io);
