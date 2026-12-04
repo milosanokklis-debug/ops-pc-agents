@@ -8,6 +8,7 @@ import { scholarshipsCommand } from "./scholarships/run.ts";
 import { conciergeCommand } from "./concierge/cli.ts";
 import { speechCommand } from "./speech/speech.ts";
 import { setupCommand } from "./setup/setup.ts";
+import { migrateLegacy } from "./common/paths.ts";
 
 const USAGE = `usage: ops-pc <agent> <command>
   setup --lane personal|work [--user-only] [--port <n>] [--dry-run]   (the same as ./install.sh)
@@ -26,6 +27,7 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
   }
   const [agent, ...rest] = argv;
   try {
+    for (const note of migrateLegacy(io.env)) io.err(`ops-pc: ${note}`);
     if (agent === "setup") return await setupCommand(rest, io);
     if (agent === "device") return await deviceCommand(rest, io);
     if (agent === "canvas") return await canvasCommand(rest, io);

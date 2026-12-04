@@ -9,12 +9,12 @@ import { task } from "./helpers/tasks.ts";
 
 test("AC-2.1 default paths follow XDG, OPS_PC_HOME overrides both", () => {
   const p = paths({ HOME: "/home/u" });
-  assert.equal(p.stateDir, "/home/u/.local/share/ops-pc-agents");
-  assert.equal(p.configDir, "/home/u/.config/ops-pc-agents");
-  assert.equal(p.dbFile, "/home/u/.local/share/ops-pc-agents/state.db");
+  assert.equal(p.stateDir, "/home/u/.local/share/ops-qol-agents");
+  assert.equal(p.configDir, "/home/u/.config/ops-qol-agents");
+  assert.equal(p.dbFile, "/home/u/.local/share/ops-qol-agents/state.db");
   const x = paths({ HOME: "/home/u", XDG_DATA_HOME: "/d", XDG_CONFIG_HOME: "/c" });
-  assert.equal(x.stateDir, "/d/ops-pc-agents");
-  assert.equal(x.configDir, "/c/ops-pc-agents");
+  assert.equal(x.stateDir, "/d/ops-qol-agents");
+  assert.equal(x.configDir, "/c/ops-qol-agents");
   const o = paths({ HOME: "/home/u", XDG_DATA_HOME: "/d", OPS_PC_HOME: "/o" });
   assert.equal(o.stateDir, "/o/state");
   assert.equal(o.configDir, "/o/config");
