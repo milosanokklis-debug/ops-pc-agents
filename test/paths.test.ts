@@ -63,3 +63,19 @@ test("package.json is named ops-qol-agents and describes the non-coding agents",
   assert.equal(pkg.name, "ops-qol-agents");
   assert.match(pkg.description, /non-coding agents/);
 });
+
+test("every ops-pc command moves the old dirs first, except a --dry-run", async () => {
+  const { main } = await import("../src/cli.ts");
+  const { captureIo } = await import("./helpers/env.ts");
+  const empty = tempDir();
+  const dry = oldLayout();
+  await main(["setup", "--lane", "personal", "--dry-run"], captureIo({ ...dry.env, PATH: empty }));
+  assert.ok(lstatSync(join(dry.home, ".config", "ops-pc-agents")).isDirectory());
+  assert.ok(!existsSync(join(dry.home, ".config", "ops-qol-agents")));
+  const real = oldLayout();
+  const io = captureIo({ ...real.env, PATH: empty });
+  await main(["device", "show"], io);
+  assert.ok(lstatSync(join(real.home, ".config", "ops-pc-agents")).isSymbolicLink());
+  assert.equal(readFileSync(join(real.home, ".config", "ops-qol-agents", "config.json"), "utf8"), '{"device_id":"d1"}');
+  assert.ok(io.errors.some((l) => l.includes("moved")), io.errors.join("\n"));
+});
