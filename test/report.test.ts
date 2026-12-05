@@ -10,7 +10,6 @@ async function setup(): Promise<{ t: TestEnv; hub: FakeHub }> {
   const t = testEnv();
   await main(["device", "init"], captureIo(t.env));
   const hub = await startFakeHub({ id: "dev-1", publicKey: await publicKeyOf(loadPrivateKey(t.env)!) });
-  hub.route = () => [201, { ok: true }];
   setDevice(t.env, "dev-1", hub.url);
   return { t, hub };
 }
@@ -42,7 +41,7 @@ test("AC-1.1 reportRun posts one signed run with role qol and agent qol:<feed>",
   const { t, hub } = await setup();
   await reportRun(t.env, "scholarships", RUN);
   assert.equal(hub.refused, 0);
-  const runs = hub.requests.filter((r) => r.method === "POST" && r.path === "/d/v1/runs");
+  const runs = hub.reports.filter((r) => r.path === "/d/v1/runs");
   assert.equal(runs.length, 1);
   const body = runs[0].body as Record<string, unknown>;
   assert.match(String(body.run_key), /^qol-scholarships-[0-9a-f-]{36}$/);
@@ -55,14 +54,14 @@ test("AC-1.2 reportFeedHealth posts one signed health row", async () => {
   const { t, hub } = await setup();
   const h = { last_success_at: RUN.ended_at, last_error_at: RUN.started_at, last_error: "hub 500", items: 4 };
   await reportFeedHealth(t.env, "email", h);
-  const rows = hub.requests.filter((r) => r.method === "POST" && r.path === "/d/v1/feeds/health");
+  const rows = hub.reports.filter((r) => r.path === "/d/v1/feeds/health");
   assert.deepEqual(rows.map((r) => r.body), [{ feed: "email", ...h }]);
   await hub.close();
 });
 
 test("AC-1.3 a hub 500 is logged once per call and never thrown", async (ctx) => {
   const { t, hub } = await setup();
-  hub.route = () => [500, { error: "boom", detail: "secret detail" }];
+  hub.reportStatus = 500;
   const lines = stderrLines(ctx);
   await reportRun(t.env, "canvas", RUN);
   await reportFeedHealth(t.env, "canvas", { items: 1 });

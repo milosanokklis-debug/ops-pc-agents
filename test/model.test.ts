@@ -208,12 +208,11 @@ test("no images (or an empty list): argv keeps --output-format json and no strea
 async function withHub(env: Record<string, string | undefined>): Promise<FakeHub> {
   await main(["device", "init"], captureIo(env));
   const hub = await startFakeHub({ id: "dev-1", publicKey: await publicKeyOf(loadPrivateKey(env)!) });
-  hub.route = () => [201, { ok: true }];
   setDevice(env, "dev-1", hub.url);
   return hub;
 }
 
-const runsOf = (hub: FakeHub) => hub.requests.filter((r) => r.method === "POST" && r.path === "/d/v1/runs").map((r) => r.body as Record<string, unknown>);
+const runsOf = (hub: FakeHub) => hub.reports.filter((r) => r.path === "/d/v1/runs").map((r) => r.body as Record<string, unknown>);
 
 test("AC-2.1 a successful call posts one qol run with the CLI's tokens, cost and real model id", async () => {
   const { env } = setup();
@@ -254,7 +253,7 @@ test("AC-2.2 a failed child still throws ModelError and posts one error run with
 test("AC-2.3 a hub that answers 500 leaves the result unchanged", async (ctx) => {
   const { env } = setup();
   const hub = await withHub(env);
-  hub.route = () => [500, { error: "boom" }];
+  hub.reportStatus = 500;
   ctx.mock.method(process.stderr, "write", () => true);
   assert.equal(await runModel({ feed: "email", prompt: PROMPT, schema: SCHEMA, validate }, env), 42);
   ctx.mock.restoreAll();
