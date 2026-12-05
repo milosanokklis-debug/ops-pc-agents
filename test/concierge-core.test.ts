@@ -652,3 +652,45 @@ test("no repo known: the guess is the most common repo of the lane's jobs, marke
   await ask(t2.env, "c1", "yes");
   assert.equal(jobBody(t2.hub), undefined);
 });
+
+const reportsOf = (hub: FakeHub, path: string) => hub.reports.filter((r) => r.path === path).map((r) => r.body as Record<string, unknown>);
+
+test("AC-4.1 a turn that called the model posts a qol:concierge run and concierge health; a failed one adds the error", async () => {
+  const { hub, env, claudeDir } = await setup();
+  reply(claudeDir, 1, "Hi.");
+  const { answer } = await core();
+  await answer(env, "c1", "hello", fetch);
+  await assert.rejects(answer({ ...env, FAKE_CLAUDE_MODE: "exit" }, "c1", "again", fetch));
+  const runs = reportsOf(hub, "/d/v1/runs");
+  assert.deepEqual(runs.map((r) => [r.role, r.agent, r.outcome]), [["qol", "qol:concierge", "done"], ["qol", "qol:concierge", "error"]]);
+  const [ok, failed] = reportsOf(hub, "/d/v1/feeds/health");
+  assert.equal(reportsOf(hub, "/d/v1/feeds/health").length, 2);
+  assert.equal(ok.feed, "concierge");
+  assert.ok(ok.last_success_at);
+  assert.equal(ok.items, undefined);
+  assert.equal(failed.feed, "concierge");
+  assert.equal(failed.last_success_at, ok.last_success_at);
+  assert.ok(failed.last_error_at);
+  assert.match(String(failed.last_error), /claude -p failed/);
+});
+
+test("AC-4.1 a --print turn posts no concierge health", async () => {
+  const { hub, env, claudeDir } = await setup();
+  reply(claudeDir, 1, "Hi.");
+  const { answer } = await core();
+  await answer(env, "c1", "hello", fetch, { print: true });
+  assert.equal(reportsOf(hub, "/d/v1/feeds/health").length, 0);
+});
+
+test("done-when: a hub that answers 500 to reports leaves the concierge reply unchanged", async () => {
+  const a = await setup();
+  reply(a.claudeDir, 1, "Hi.");
+  const b = await setup();
+  reply(b.claudeDir, 1, "Hi.");
+  b.hub.reportStatus = 500;
+  const { answer } = await core();
+  const ok = await answer(a.env, "c1", "hello", fetch);
+  const bad = await answer(b.env, "c1", "hello", fetch);
+  assert.deepEqual(bad, ok);
+  assert.equal(b.hub.reports.length, 2);
+});

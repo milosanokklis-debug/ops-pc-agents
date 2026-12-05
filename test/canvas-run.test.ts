@@ -165,3 +165,72 @@ test("AC-7.5 the hub is down: the outbox holds the tasks and status shows them p
   assert.ok(c.hub.tasks.has("canvas|101:2001"));
   await c.hub.close();
 });
+
+test("AC-3.2 a canvas run posts feed health for canvas with its task count", async () => {
+  const c = await setup();
+  assert.equal((await run(c.env, "run")).rc, 0);
+  const h = c.hub.reports.filter((r) => r.path === "/d/v1/feeds/health").map((r) => r.body as Record<string, unknown>);
+  assert.equal(h.length, 1);
+  assert.equal(h[0].feed, "canvas");
+  assert.equal(h[0].items, 1);
+  assert.ok(h[0].last_success_at);
+  await c.hub.close();
+});
+
+test("AC-4.2 the canvas estimate call is reported as role qol, agent qol:canvas", async () => {
+  const c = await setup();
+  assert.equal((await run(c.env, "run")).rc, 0);
+  const runs = c.hub.reports.filter((r) => r.path === "/d/v1/runs").map((r) => r.body as Record<string, unknown>);
+  assert.deepEqual(runs.map((r) => [r.role, r.agent]), [["qol", "qol:canvas"]]);
+  await c.hub.close();
+});
+
+test("AC-3.2 a canvas delivery error reaches feed health without the hub's detail", async () => {
+  const c = await setup();
+  c.hub.respond = () => 500;
+  assert.equal((await run(c.env, "run")).rc, 1);
+  const h = c.hub.reports.filter((r) => r.path === "/d/v1/feeds/health").map((r) => r.body as Record<string, unknown>);
+  assert.equal(h.length, 1);
+  assert.equal(h[0].last_error, "delivery stopped: hub 500 forced");
+  await c.hub.close();
+});
+
+const canvasHealth = (c: Ctx) => c.hub.reports.filter((r) => r.path === "/d/v1/feeds/health").map((r) => r.body as Record<string, unknown>);
+
+test("AC-3.2 a signed-out canvas run posts health with the signed-out error", async () => {
+  const c = await setup();
+  fc.mode = "login";
+  const r = await run(c.env, "run");
+  fc.mode = "signed-in";
+  assert.equal(r.rc, 0, r.err);
+  const h = canvasHealth(c);
+  assert.equal(h.length, 1);
+  assert.match(String(h[0].last_error), /signed out/);
+  assert.equal(h[0].items, 0);
+  await c.hub.close();
+});
+
+test("AC-3.2 a canvas run that cannot read Canvas posts health with the read error", async () => {
+  const c = await setup();
+  await run(c.env, "run").catch(() => null);
+  await run({ ...c.env, OPS_PC_CANVAS_URL: "http://127.0.0.1:9" }, "run").catch(() => null);
+  const h = canvasHealth(c);
+  assert.equal(h.length, 2);
+  assert.ok(h[1].last_success_at);
+  assert.ok(h[1].last_error_at);
+  assert.match(String(h[1].last_error), /Canvas/);
+  await c.hub.close();
+});
+
+test("done-when: a hub that answers 500 to reports leaves the canvas run's exit code and output unchanged", async () => {
+  const a = await setup();
+  const ok = await run(a.env, "run");
+  const b = await setup();
+  b.hub.reportStatus = 500;
+  const bad = await run(b.env, "run");
+  assert.equal(bad.rc, ok.rc);
+  assert.equal(bad.out, ok.out);
+  assert.equal(b.hub.reports.length, 2);
+  await a.hub.close();
+  await b.hub.close();
+});

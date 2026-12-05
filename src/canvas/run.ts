@@ -3,6 +3,7 @@ import type { TaskInput } from "@ops-hub/client";
 import type { Io } from "../common/io.ts";
 import { paths, type Env } from "../common/paths.ts";
 import { openStore, type Store } from "../common/store.ts";
+import { sendFeedHealth } from "../common/report.ts";
 import { deliver } from "../common/deliver.ts";
 import { runModel, ModelError } from "../common/model.ts";
 import { openReader } from "./browser.ts";
@@ -78,6 +79,7 @@ async function estimate(tasks: TaskInput[], store: Store, env: Env): Promise<voi
   try {
     got = await runModel(
       {
+        feed: "canvas",
         prompt:
           "Estimate how many minutes a college student needs for each assignment, from its submission types and points only. " +
           "Use null when unsure. Reply with one entry per id.\n" + JSON.stringify(items),
@@ -128,6 +130,7 @@ export async function canvasRun(args: string[], io: Io): Promise<number> {
         reportSignedOut(store, "sign-in page: Canvas is signed out; run ops-pc canvas login");
         const d = await deliver(store, AGENT, io.env).catch(() => null);
         store.recordRun({ agent: AGENT, scope: AGENT, started_at: started, finished_at: new Date().toISOString(), seen: 0, delivered: d?.delivered ?? 0, error });
+        await sendFeedHealth(store, AGENT, io.env, { error, items: 0 });
         return !d || d.error || d.pending > 0 ? 1 : 0;
       }
       const known = e instanceof ParseError;
@@ -138,6 +141,7 @@ export async function canvasRun(args: string[], io: Io): Promise<number> {
         reportFailure(store, error);
         const d = await deliver(store, AGENT, io.env).catch(() => null);
         store.recordRun({ agent: AGENT, scope: AGENT, started_at: started, finished_at: new Date().toISOString(), seen: 0, delivered: d?.delivered ?? 0, error });
+        await sendFeedHealth(store, AGENT, io.env, { error, items: 0 });
       }
       if (!known) throw e;
       return 1;
@@ -154,6 +158,8 @@ export async function canvasRun(args: string[], io: Io): Promise<number> {
     reportRecovered(store!);
     const d = await deliver(store!, AGENT, io.env);
     store!.recordRun({ agent: AGENT, scope: AGENT, started_at: started, finished_at: new Date().toISOString(), seen: read.tasks.length, delivered: d.delivered, error: d.error });
+    // Hub error details can echo a task's fields: keep only the part before the first colon.
+    await sendFeedHealth(store!, AGENT, io.env, { error: d.error && `delivery stopped: ${d.error.split(":")[0]}`, items: read.tasks.length });
     io.out(`${counts}; delivered ${d.delivered}, pending ${d.pending}`);
     if (d.error) {
       io.err(`delivery stopped: ${d.error}; ${d.pending} pending for the next run`);

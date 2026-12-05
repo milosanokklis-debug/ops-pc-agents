@@ -9,6 +9,7 @@ import type { TaskInput } from "@ops-hub/client";
 import type { Io } from "../common/io.ts";
 import { paths, type Env } from "../common/paths.ts";
 import { openStore, type Store } from "../common/store.ts";
+import { sendFeedHealth } from "../common/report.ts";
 import { deliver } from "../common/deliver.ts";
 import { runModel, ModelError } from "../common/model.ts";
 
@@ -124,7 +125,7 @@ async function search(criteria: string, known: string[], env: Env): Promise<Matc
     "Criteria:\n" + criteria + "\n\n" +
     "Already known (do not return these):\n" + JSON.stringify(known.slice(-KNOWN_IN_PROMPT));
   return runModel(
-    { prompt, schema: SCHEMA, validate, tools: ["WebSearch", "WebFetch"], timeoutMs: Number(env.OPS_PC_MODEL_TIMEOUT_MS) || SCOUT_TIMEOUT_MS },
+    { feed: "scholarships", prompt, schema: SCHEMA, validate, tools: ["WebSearch", "WebFetch"], timeoutMs: Number(env.OPS_PC_MODEL_TIMEOUT_MS) || SCOUT_TIMEOUT_MS },
     env,
   );
 }
@@ -149,7 +150,10 @@ export async function scholarshipsRun(args: string[], io: Io): Promise<number> {
     } catch (e) {
       if (!(e instanceof ModelError)) throw e;
       io.err(`scout failed: ${e.message}`);
-      if (!print) store.recordRun({ agent: AGENT, scope: AGENT, started_at: started, finished_at: new Date().toISOString(), seen: 0, delivered: 0, error: e.message });
+      if (!print) {
+        store.recordRun({ agent: AGENT, scope: AGENT, started_at: started, finished_at: new Date().toISOString(), seen: 0, delivered: 0, error: e.message });
+        await sendFeedHealth(store, AGENT, io.env, { error: e.message, items: 0 });
+      }
       return 1;
     }
     const fresh = matches.filter((m) => store.getState(AGENT, knownKey(sourceId(m.url))) === null);
@@ -166,6 +170,7 @@ export async function scholarshipsRun(args: string[], io: Io): Promise<number> {
     const d = await deliver(store, AGENT, io.env);
     const error = d.error ? `delivery stopped: ${d.error.split(":")[0]}` : null;
     store.recordRun({ agent: AGENT, scope: AGENT, started_at: started, finished_at: new Date().toISOString(), seen: matches.length, delivered: d.delivered, error });
+    await sendFeedHealth(store, AGENT, io.env, { error, items: matches.length });
     store.setState(AGENT, "last:new", String(fresh.length));
     io.out(`matches ${matches.length}, new ${fresh.length}; delivered ${d.delivered}, pending ${d.pending}`);
     if (error) io.err(`${error}; ${d.pending} pending for the next run`);

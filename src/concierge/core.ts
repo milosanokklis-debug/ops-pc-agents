@@ -15,6 +15,7 @@ import { deviceCall, deliverSends } from "../common/sends.ts";
 import { deviceLane, hubSettings } from "../common/device.ts";
 import { secretStore } from "../common/secrets.ts";
 import { ModelError, runModel } from "../common/model.ts";
+import { sendFeedHealth } from "../common/report.ts";
 import { FILE_ID, imagesOf, type FileRef, type IncomingFile } from "./files.ts";
 import { systemctl } from "../timers/timers.ts";
 import { deadline } from "../scholarships/run.ts";
@@ -491,19 +492,25 @@ export async function answer(env: Env, conversationId: string, text: string, f: 
         ? "That job waited over 30 minutes, so it was dropped. Ask again to start it."
         : await attempt("create_job", () => createJob(ctx, held.job, held.attachments ?? []));
     } else {
-      const call = { prompt: prompt(history.load(conversationId), text, files, scope), schema: SCHEMA, validate, model: conciergeModel(env), tools: [] as [] };
+      const call = { feed: "concierge" as const, prompt: prompt(history.load(conversationId), text, files, scope), schema: SCHEMA, validate, model: conciergeModel(env), tools: [] as [] };
       const images = imagesOf(incoming);
       let m: ModelReply;
       let unseen = false;
       try {
-        m = await runModel({ ...call, images }, env);
+        try {
+          m = await runModel({ ...call, images }, env);
+        } catch (e) {
+          // The model may refuse an image (too large, unreadable): answer from the text and the file list instead.
+          if (!(e instanceof ModelError) || !images.length) throw e;
+          process.stderr.write("concierge: model failed with images; retrying without them\n");
+          m = await runModel(call, env);
+          unseen = true;
+        }
       } catch (e) {
-        // The model may refuse an image (too large, unreadable): answer from the text and the file list instead.
-        if (!(e instanceof ModelError) || !images.length) throw e;
-        process.stderr.write("concierge: model failed with images; retrying without them\n");
-        m = await runModel(call, env);
-        unseen = true;
+        if (!print) await sendFeedHealth(store, AGENT, env, { error: e instanceof ModelError ? e.message : "model call failed" });
+        throw e;
       }
+      if (!print) await sendFeedHealth(store, AGENT, env, { error: null });
       const lines = [unseen ? "(I could not view the image, only its name.)" : "", m.say.trim()].filter(Boolean);
       for (const a of m.actions) lines.push(...(await attempt(a.name, () => run(ctx, a))).split("\n"));
       reply = lines.join("\n");

@@ -5,6 +5,7 @@ import type { TaskInput } from "@ops-hub/client";
 import type { Io } from "../common/io.ts";
 import { paths, type Env } from "../common/paths.ts";
 import { openStore, type Store } from "../common/store.ts";
+import { sendFeedHealth } from "../common/report.ts";
 import { deliver } from "../common/deliver.ts";
 import { deliverSends } from "../common/sends.ts";
 import { accessToken, SignInAgainError, TokenError } from "./oauth.ts";
@@ -124,6 +125,7 @@ export async function emailRun(args: string[], io: Io): Promise<number> {
   const store = openStore(paths(io.env).dbFile);
   // A mailbox succeeds when it was read and its delivery had no error (a delivery error counts as failed).
   const failedLabels: string[] = [];
+  let seen = 0;
   try {
     for (const m of mailboxes) {
       const started = new Date();
@@ -174,13 +176,16 @@ export async function emailRun(args: string[], io: Io): Promise<number> {
       // Hub error details can echo a task's fields: keep only the part before the first colon.
       const error = d.error ? `delivery stopped: ${d.error.split(":")[0]}` : null;
       store.recordRun({ agent: AGENT, scope: m.label, started_at: created, finished_at: new Date().toISOString(), seen: r.seen, delivered: d.delivered, error });
+      seen += r.seen;
       io.out(`${m.label}: threads ${r.seen}, kept ${r.kept.length}, replied ${r.replied.length}; delivered ${d.delivered}, pending ${d.pending}`);
       if (error) {
         failedLabels.push(m.label);
         io.err(`${m.label}: ${error}; ${d.pending} pending for the next run`);
       }
     }
-    if (failedLabels.length > 0) io.err(`email: ${failedLabels.length} of ${mailboxes.length} mailboxes failed: ${failedLabels.join(", ")}`);
+    const failed = failedLabels.length > 0 ? `${failedLabels.length} of ${mailboxes.length} mailboxes failed: ${failedLabels.join(", ")}` : null;
+    if (failed) io.err(`email: ${failed}`);
+    if (!print) await sendFeedHealth(store, AGENT, io.env, { error: failed, items: seen });
     // Partial success is a good run: the unit fails only when every mailbox failed.
     return failedLabels.length === mailboxes.length ? 1 : 0;
   } finally {
