@@ -272,3 +272,13 @@ test("AC-2.4 a child that never started posts no run", async () => {
   assert.equal(runsOf(hub).length, 0);
   await hub.close();
 });
+
+test("AC-2.1 negative, fractional or non-number usage fields are left out of the run", async () => {
+  const { env } = setup("bad_usage");
+  const hub = await withHub(env);
+  assert.equal(await runModel({ feed: "email", prompt: PROMPT, schema: SCHEMA, validate, model: "sonnet" }, env), 42);
+  const [r] = runsOf(hub);
+  const { run_key: _k, started_at: _s, ended_at: _e, ...rest } = r;
+  assert.deepEqual(rest, { role: "qol", agent: "qol:email", outcome: "done", model: "sonnet" });
+  await hub.close();
+});

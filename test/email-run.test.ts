@@ -379,13 +379,27 @@ test("AC-9.9 a refresh response without gmail.readonly is flagged before Gmail i
 
 test("AC-3.2 an email run posts one feed health for email with the threads seen", async () => {
   const c = await setup();
-  assert.equal((await run(c.env, "run")).rc, 0);
+  const r = await run(c.env, "run");
+  assert.equal(r.rc, 0);
+  const seen = [...r.out.matchAll(/threads (\d+)/g)].reduce((n, m) => n + Number(m[1]), 0);
+  assert.ok(seen > 0);
   const h = c.hub.reports.filter((r) => r.path === "/d/v1/feeds/health").map((r) => r.body as Record<string, unknown>);
   assert.equal(h.length, 1);
   assert.equal(h[0].feed, "email");
-  assert.equal(typeof h[0].items, "number");
+  assert.equal(h[0].items, seen);
   assert.ok(h[0].last_success_at);
   assert.equal(h[0].last_error, undefined);
+});
+
+test("AC-3.2 an email run with a failed mailbox posts the failed-mailboxes line as the error", async () => {
+  const c = await setup();
+  c.g.gmailRefusal = { status: 403, body: { error: { code: 403, errors: [{ reason: "rateLimitExceeded" }] } } };
+  assert.equal((await run(c.env, "run")).rc, 1);
+  const h = c.hub.reports.filter((r) => r.path === "/d/v1/feeds/health").map((r) => r.body as Record<string, unknown>);
+  assert.equal(h.length, 1);
+  assert.equal(h[0].last_error, "2 of 2 mailboxes failed: school, personal");
+  assert.ok(h[0].last_error_at);
+  assert.equal(h[0].items, 0);
 });
 
 test("AC-4.2 the email classify calls are reported as role qol, agent qol:email", async () => {

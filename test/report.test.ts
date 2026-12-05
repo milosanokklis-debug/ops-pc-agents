@@ -6,7 +6,6 @@ import { reportFeedHealth, reportRun } from "../src/common/report.ts";
 import { testEnv, captureIo, type TestEnv } from "./helpers/env.ts";
 import { startFakeHub, type FakeHub } from "./helpers/fake-hub.ts";
 
-// Hubs of failed tests are closed here too, so a failure never hangs the file.
 const hubs: FakeHub[] = [];
 after(() => Promise.allSettled(hubs.map((h) => h.close())));
 

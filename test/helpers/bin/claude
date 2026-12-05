@@ -2,6 +2,7 @@
 # Fake `claude` for tests. Records argv (one per line), env and stdin under $FAKE_CLAUDE_DIR.
 # Call n also keeps argv-<n> and stdin-<n>, and answers reply-<n>.json when it exists, else reply.json.
 # FAKE_CLAUDE_MODE: ok (default: prints the reply as structured_output) | exit | nonjson | null | is_error
+#   | bad_usage (ok, but with negative, fractional and non-number usage and cost fields)
 #   | fail_stream (exit 3 when called with --output-format stream-json, ok otherwise)
 # With --output-format stream-json it prints a system line, then the result line (as the real CLI does).
 set -euo pipefail
@@ -20,5 +21,6 @@ case "$mode" in
   nonjson) echo "not json at all" ;;
   null) echo "null" ;;
   is_error) echo '{"type":"result","subtype":"error_max_turns","is_error":true,"result":"x"}' ;;
+  bad_usage) printf '{"type":"result","subtype":"success","is_error":false,"num_turns":1.5,"duration_ms":-1,"total_cost_usd":-0.5,"usage":{"input_tokens":-3,"output_tokens":"7","cache_read_input_tokens":null},"modelUsage":[],"structured_output":%s}\n' "$(cat "$reply")" ;;
   ok) printf '{"type":"result","subtype":"success","is_error":false,"result":"","num_turns":2,"duration_ms":4321,"total_cost_usd":0.0123,"usage":{"input_tokens":120,"output_tokens":30,"cache_read_input_tokens":7,"cache_creation_input_tokens":3},"modelUsage":{"claude-sonnet-fake-1":{"inputTokens":120}},"structured_output":%s}\n' "$(cat "$reply")" ;;
 esac
