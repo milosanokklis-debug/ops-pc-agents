@@ -184,3 +184,13 @@ test("AC-4.2 the canvas estimate call is reported as role qol, agent qol:canvas"
   assert.deepEqual(runs.map((r) => [r.role, r.agent]), [["qol", "qol:canvas"]]);
   await c.hub.close();
 });
+
+test("AC-3.2 a canvas delivery error reaches feed health without the hub's detail", async () => {
+  const c = await setup();
+  c.hub.respond = () => 500;
+  assert.equal((await run(c.env, "run")).rc, 1);
+  const h = c.hub.reports.filter((r) => r.path === "/d/v1/feeds/health").map((r) => r.body as Record<string, unknown>);
+  assert.equal(h.length, 1);
+  assert.equal(h[0].last_error, "delivery stopped: hub 500 forced");
+  await c.hub.close();
+});
