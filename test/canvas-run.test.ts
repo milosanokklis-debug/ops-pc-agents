@@ -176,3 +176,11 @@ test("AC-3.2 a canvas run posts feed health for canvas with its task count", asy
   assert.ok(h[0].last_success_at);
   await c.hub.close();
 });
+
+test("AC-4.2 the canvas estimate call is reported as role qol, agent qol:canvas", async () => {
+  const c = await setup();
+  assert.equal((await run(c.env, "run")).rc, 0);
+  const runs = c.hub.reports.filter((r) => r.path === "/d/v1/runs").map((r) => r.body as Record<string, unknown>);
+  assert.deepEqual(runs.map((r) => [r.role, r.agent]), [["qol", "qol:canvas"]]);
+  await c.hub.close();
+});

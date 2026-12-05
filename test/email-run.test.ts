@@ -387,3 +387,11 @@ test("AC-3.2 an email run posts one feed health for email with the threads seen"
   assert.ok(h[0].last_success_at);
   assert.equal(h[0].last_error, undefined);
 });
+
+test("AC-4.2 the email classify calls are reported as role qol, agent qol:email", async () => {
+  const c = await setup();
+  assert.equal((await run(c.env, "run")).rc, 0);
+  const runs = c.hub.reports.filter((r) => r.path === "/d/v1/runs").map((r) => r.body as Record<string, unknown>);
+  assert.ok(runs.length > 0);
+  for (const r of runs) assert.deepEqual([r.role, r.agent], ["qol", "qol:email"]);
+});

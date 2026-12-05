@@ -150,3 +150,10 @@ test("AC-3.1 --print posts no feed health", async () => {
   assert.equal((await run(env, "run", "--print")).rc, 0);
   assert.equal(healthOf(hub).length, 0);
 });
+
+test("AC-4.2 the scholarships scout call is reported as role qol, agent qol:scholarships", async () => {
+  const { hub, env } = await setup();
+  assert.equal((await run(env, "run")).rc, 0);
+  const runs = hub.reports.filter((r) => r.path === "/d/v1/runs").map((r) => r.body as Record<string, unknown>);
+  assert.deepEqual(runs.map((r) => [r.role, r.agent]), [["qol", "qol:scholarships"]]);
+});
