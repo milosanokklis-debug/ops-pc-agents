@@ -376,3 +376,14 @@ test("AC-9.9 a refresh response without gmail.readonly is flagged before Gmail i
   assert.match(r.err, /school: token for school lacks gmail\.readonly; sign in again: email login school/);
   assert.equal(c.g.gmailRequests.length, 0);
 });
+
+test("AC-3.2 an email run posts one feed health for email with the threads seen", async () => {
+  const c = await setup();
+  assert.equal((await run(c.env, "run")).rc, 0);
+  const h = c.hub.reports.filter((r) => r.path === "/d/v1/feeds/health").map((r) => r.body as Record<string, unknown>);
+  assert.equal(h.length, 1);
+  assert.equal(h[0].feed, "email");
+  assert.equal(typeof h[0].items, "number");
+  assert.ok(h[0].last_success_at);
+  assert.equal(h[0].last_error, undefined);
+});

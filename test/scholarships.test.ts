@@ -125,3 +125,28 @@ test("AC-4.6 the model gets only WebSearch and WebFetch, and no API key", async 
   assert.doesNotMatch(readFileSync(join(claudeDir, "env"), "utf8"), /ANTHROPIC_API_KEY/);
   assert.match(readFileSync(join(claudeDir, "stdin"), "utf8"), /Computer science major/);
 });
+
+const healthOf = (hub: FakeHub) => hub.reports.filter((r) => r.path === "/d/v1/feeds/health").map((r) => r.body as Record<string, unknown>);
+
+test("AC-3.1 each run posts feed health; a failure keeps the last success and adds the error", async () => {
+  const { hub, env } = await setup();
+  assert.equal((await run(env, "run")).rc, 0);
+  assert.equal((await run({ ...env, FAKE_CLAUDE_MODE: "exit" }, "run")).rc, 1);
+  const [first, second] = healthOf(hub);
+  assert.equal(healthOf(hub).length, 2);
+  assert.equal(first.feed, "scholarships");
+  assert.equal(first.items, 2);
+  assert.ok(first.last_success_at);
+  assert.equal(first.last_error_at, undefined);
+  assert.equal(second.feed, "scholarships");
+  assert.equal(second.last_success_at, first.last_success_at);
+  assert.ok(Date.parse(String(second.last_error_at)) >= Date.parse(String(first.last_success_at)));
+  assert.match(String(second.last_error), /claude -p failed/);
+  assert.equal(second.items, 0);
+});
+
+test("AC-3.1 --print posts no feed health", async () => {
+  const { hub, env } = await setup();
+  assert.equal((await run(env, "run", "--print")).rc, 0);
+  assert.equal(healthOf(hub).length, 0);
+});

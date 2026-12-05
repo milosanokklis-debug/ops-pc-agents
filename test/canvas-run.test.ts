@@ -165,3 +165,14 @@ test("AC-7.5 the hub is down: the outbox holds the tasks and status shows them p
   assert.ok(c.hub.tasks.has("canvas|101:2001"));
   await c.hub.close();
 });
+
+test("AC-3.2 a canvas run posts feed health for canvas with its task count", async () => {
+  const c = await setup();
+  assert.equal((await run(c.env, "run")).rc, 0);
+  const h = c.hub.reports.filter((r) => r.path === "/d/v1/feeds/health").map((r) => r.body as Record<string, unknown>);
+  assert.equal(h.length, 1);
+  assert.equal(h[0].feed, "canvas");
+  assert.equal(h[0].items, 1);
+  assert.ok(h[0].last_success_at);
+  await c.hub.close();
+});
