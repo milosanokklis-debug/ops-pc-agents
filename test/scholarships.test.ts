@@ -157,3 +157,14 @@ test("AC-4.2 the scholarships scout call is reported as role qol, agent qol:scho
   const runs = hub.reports.filter((r) => r.path === "/d/v1/runs").map((r) => r.body as Record<string, unknown>);
   assert.deepEqual(runs.map((r) => [r.role, r.agent]), [["qol", "qol:scholarships"]]);
 });
+
+test("done-when: a hub that answers 500 to reports leaves the scholarships run's exit code and output unchanged", async () => {
+  const a = await setup();
+  const ok = await run(a.env, "run");
+  const b = await setup();
+  b.hub.reportStatus = 500;
+  const bad = await run(b.env, "run");
+  assert.equal(bad.rc, ok.rc);
+  assert.equal(bad.out, ok.out);
+  assert.equal(b.hub.reports.length, 2);
+});

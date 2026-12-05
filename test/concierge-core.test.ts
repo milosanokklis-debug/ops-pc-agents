@@ -681,3 +681,16 @@ test("AC-4.1 a --print turn posts no concierge health", async () => {
   await answer(env, "c1", "hello", fetch, { print: true });
   assert.equal(reportsOf(hub, "/d/v1/feeds/health").length, 0);
 });
+
+test("done-when: a hub that answers 500 to reports leaves the concierge reply unchanged", async () => {
+  const a = await setup();
+  reply(a.claudeDir, 1, "Hi.");
+  const b = await setup();
+  reply(b.claudeDir, 1, "Hi.");
+  b.hub.reportStatus = 500;
+  const { answer } = await core();
+  const ok = await answer(a.env, "c1", "hello", fetch);
+  const bad = await answer(b.env, "c1", "hello", fetch);
+  assert.deepEqual(bad, ok);
+  assert.equal(b.hub.reports.length, 2);
+});
