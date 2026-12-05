@@ -158,7 +158,8 @@ export async function canvasRun(args: string[], io: Io): Promise<number> {
     reportRecovered(store!);
     const d = await deliver(store!, AGENT, io.env);
     store!.recordRun({ agent: AGENT, scope: AGENT, started_at: started, finished_at: new Date().toISOString(), seen: read.tasks.length, delivered: d.delivered, error: d.error });
-    await sendFeedHealth(store!, AGENT, io.env, { error: d.error, items: read.tasks.length });
+    // Hub error details can echo a task's fields: keep only the part before the first colon.
+    await sendFeedHealth(store!, AGENT, io.env, { error: d.error && `delivery stopped: ${d.error.split(":")[0]}`, items: read.tasks.length });
     io.out(`${counts}; delivered ${d.delivered}, pending ${d.pending}`);
     if (d.error) {
       io.err(`delivery stopped: ${d.error}; ${d.pending} pending for the next run`);
