@@ -111,7 +111,6 @@ function resultLine(stdout: string): string {
   return "";
 }
 
-/** The fields of the CLI's JSON result this module reads. */
 interface CliResult {
   is_error?: boolean;
   subtype?: string;
@@ -125,7 +124,6 @@ interface CliResult {
 
 const count = (v: unknown) => (Number.isInteger(v) && (v as number) >= 0 ? (v as number) : undefined);
 
-/** Counts, cost and the real model id of one run; a field the CLI left out or sent malformed is left out. */
 function runReport(startedAt: string, alias: string, r: CliResult | null, done: boolean): RunReport {
   const u = r?.usage ?? {};
   const cost = r?.total_cost_usd;
