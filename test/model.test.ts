@@ -268,7 +268,7 @@ test("AC-2.3 a hub that answers 500 leaves the result unchanged", async (ctx) =>
 test("AC-2.4 a child that never started posts no run", async () => {
   const { env } = setup();
   const hub = await withHub(env);
-  await assert.rejects(runModel({ feed: "email", prompt: PROMPT, schema: SCHEMA, validate }, { ...env, OPS_PC_CLAUDE_BIN: "/nonexistent/claude" }), ModelError);
+  await assert.rejects(runModel({ feed: "email", prompt: PROMPT, schema: SCHEMA, validate, timeoutMs: 500 }, { ...env, OPS_PC_CLAUDE_BIN: "/nonexistent/claude" }), ModelError);
   assert.equal(runsOf(hub).length, 0);
   await hub.close();
 });
