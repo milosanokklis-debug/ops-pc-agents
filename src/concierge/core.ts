@@ -491,7 +491,7 @@ export async function answer(env: Env, conversationId: string, text: string, f: 
         ? "That job waited over 30 minutes, so it was dropped. Ask again to start it."
         : await attempt("create_job", () => createJob(ctx, held.job, held.attachments ?? []));
     } else {
-      const call = { prompt: prompt(history.load(conversationId), text, files, scope), schema: SCHEMA, validate, model: conciergeModel(env), tools: [] as [] };
+      const call = { feed: "concierge" as const, prompt: prompt(history.load(conversationId), text, files, scope), schema: SCHEMA, validate, model: conciergeModel(env), tools: [] as [] };
       const images = imagesOf(incoming);
       let m: ModelReply;
       let unseen = false;

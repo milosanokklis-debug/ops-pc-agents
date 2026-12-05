@@ -7,10 +7,13 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { paths, type Env } from "./paths.ts";
+import { reportRun, type Feed, type RunReport } from "./report.ts";
 
 export class ModelError extends Error {}
 
 export interface ModelCall<T> {
+  /** The feed the call is for; its run is reported to the hub as agent `qol:<feed>`. */
+  feed: Feed;
   /** Sent on stdin, never in argv. */
   prompt: string;
   /** JSON Schema for --json-schema. */
@@ -108,12 +111,47 @@ function resultLine(stdout: string): string {
   return "";
 }
 
+/** The fields of the CLI's JSON result this module reads. */
+interface CliResult {
+  is_error?: boolean;
+  subtype?: string;
+  structured_output?: unknown;
+  usage?: { input_tokens?: unknown; output_tokens?: unknown; cache_read_input_tokens?: unknown; cache_creation_input_tokens?: unknown };
+  total_cost_usd?: unknown;
+  num_turns?: unknown;
+  duration_ms?: unknown;
+  modelUsage?: unknown;
+}
+
+const count = (v: unknown) => (Number.isInteger(v) && (v as number) >= 0 ? (v as number) : undefined);
+
+/** Counts, cost and the real model id of one run; a field the CLI left out or sent malformed is left out. */
+function runReport(startedAt: string, alias: string, r: CliResult | null, done: boolean): RunReport {
+  const u = r?.usage ?? {};
+  const cost = r?.total_cost_usd;
+  const ids = r?.modelUsage && typeof r.modelUsage === "object" ? Object.keys(r.modelUsage) : [];
+  return {
+    started_at: startedAt,
+    ended_at: new Date().toISOString(),
+    outcome: done ? "done" : "error",
+    model: ids[0] ?? alias,
+    input_tokens: count(u.input_tokens),
+    output_tokens: count(u.output_tokens),
+    cache_read_tokens: count(u.cache_read_input_tokens),
+    cache_write_tokens: count(u.cache_creation_input_tokens),
+    cost_usd: typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? cost : undefined,
+    num_turns: count(r?.num_turns),
+    duration_ms: count(r?.duration_ms),
+  };
+}
+
 export async function runModel<T>(call: ModelCall<T>, env: Env): Promise<T> {
   const bin = env.OPS_PC_CLAUDE_BIN || "claude";
   const stream = !!call.images?.length;
+  const model = call.model || env.OPS_PC_MODEL || DEFAULT_MODEL;
   const args = [
     "-p",
-    "--model", call.model || env.OPS_PC_MODEL || DEFAULT_MODEL,
+    "--model", model,
     ...(stream ? ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"] : ["--output-format", "json"]),
     "--json-schema", JSON.stringify(call.schema),
     "--no-session-persistence",
@@ -128,33 +166,44 @@ export async function runModel<T>(call: ModelCall<T>, env: Env): Promise<T> {
   mkdirSync(cwd, { recursive: true, mode: 0o700 });
   const timeout = call.timeoutMs || Number(env.OPS_PC_MODEL_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS;
 
-  const stdout = await new Promise<string>((resolve, reject) => {
-    const child = spawn(bin, args, { env: childEnv(env), cwd, stdio: ["pipe", "pipe", "ignore"], timeout });
-    const chunks: Buffer[] = [];
-    child.stdout.on("data", (c: Buffer) => chunks.push(c));
-    child.on("error", (e) => reject(new ModelError(`could not start ${bin}: ${(e as NodeJS.ErrnoException).code ?? "error"}`)));
-    child.on("close", (code, signal) => {
-      if (code === 0) resolve(Buffer.concat(chunks).toString("utf8"));
-      else reject(new ModelError(`${bin} -p failed (${signal ? `signal ${signal}` : `exit ${code}`})`));
+  const startedAt = new Date().toISOString();
+  let started = false;
+  let result: CliResult | null = null;
+  let done = false;
+  try {
+    const stdout = await new Promise<string>((resolve, reject) => {
+      const child = spawn(bin, args, { env: childEnv(env), cwd, stdio: ["pipe", "pipe", "ignore"], timeout });
+      child.on("spawn", () => (started = true));
+      const chunks: Buffer[] = [];
+      child.stdout.on("data", (c: Buffer) => chunks.push(c));
+      child.on("error", (e) => reject(new ModelError(`could not start ${bin}: ${(e as NodeJS.ErrnoException).code ?? "error"}`)));
+      child.on("close", (code, signal) => {
+        if (code === 0) resolve(Buffer.concat(chunks).toString("utf8"));
+        else reject(new ModelError(`${bin} -p failed (${signal ? `signal ${signal}` : `exit ${code}`})`));
+      });
+      child.stdin.on("error", () => {});
+      child.stdin.end(stream ? userMessage(call.prompt, call.images!) : call.prompt);
     });
-    child.stdin.on("error", () => {});
-    child.stdin.end(stream ? userMessage(call.prompt, call.images!) : call.prompt);
-  });
 
-  let parsed: { is_error?: boolean; subtype?: string; structured_output?: unknown };
-  try {
-    parsed = JSON.parse(stream ? resultLine(stdout) : stdout);
-  } catch {
-    throw new ModelError(`${bin} -p printed no JSON result`);
-  }
-  if (typeof parsed !== "object" || parsed === null) throw new ModelError(`${bin} -p printed no JSON result object`);
-  if (parsed.is_error || parsed.structured_output === undefined) {
-    throw new ModelError(`${bin} -p returned no structured output (${parsed.subtype ?? "unknown"})`);
-  }
-  try {
-    return call.validate(parsed.structured_output);
-  } catch {
-    // The validator's message may quote model output (and so mail or page text): never pass it on.
-    throw new ModelError("model output failed validation");
+    let parsed: CliResult;
+    try {
+      parsed = JSON.parse(stream ? resultLine(stdout) : stdout);
+    } catch {
+      throw new ModelError(`${bin} -p printed no JSON result`);
+    }
+    if (typeof parsed !== "object" || parsed === null) throw new ModelError(`${bin} -p printed no JSON result object`);
+    result = parsed;
+    if (parsed.is_error || parsed.structured_output === undefined) {
+      throw new ModelError(`${bin} -p returned no structured output (${parsed.subtype ?? "unknown"})`);
+    }
+    done = true;
+    try {
+      return call.validate(parsed.structured_output);
+    } catch {
+      // The validator's message may quote model output (and so mail or page text): never pass it on.
+      throw new ModelError("model output failed validation");
+    }
+  } finally {
+    if (started) await reportRun(env, call.feed, runReport(startedAt, model, result, done));
   }
 }

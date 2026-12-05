@@ -124,7 +124,7 @@ async function search(criteria: string, known: string[], env: Env): Promise<Matc
     "Criteria:\n" + criteria + "\n\n" +
     "Already known (do not return these):\n" + JSON.stringify(known.slice(-KNOWN_IN_PROMPT));
   return runModel(
-    { prompt, schema: SCHEMA, validate, tools: ["WebSearch", "WebFetch"], timeoutMs: Number(env.OPS_PC_MODEL_TIMEOUT_MS) || SCOUT_TIMEOUT_MS },
+    { feed: "scholarships", prompt, schema: SCHEMA, validate, tools: ["WebSearch", "WebFetch"], timeoutMs: Number(env.OPS_PC_MODEL_TIMEOUT_MS) || SCOUT_TIMEOUT_MS },
     env,
   );
 }

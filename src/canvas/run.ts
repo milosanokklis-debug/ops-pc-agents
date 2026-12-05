@@ -78,6 +78,7 @@ async function estimate(tasks: TaskInput[], store: Store, env: Env): Promise<voi
   try {
     got = await runModel(
       {
+        feed: "canvas",
         prompt:
           "Estimate how many minutes a college student needs for each assignment, from its submission types and points only. " +
           "Use null when unsure. Reply with one entry per id.\n" + JSON.stringify(items),

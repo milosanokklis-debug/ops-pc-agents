@@ -32,9 +32,10 @@ const TIMEOUT_MS = 5000;
 
 async function post(env: Env, feed: Feed, path: string, body: object, f: typeof fetch): Promise<void> {
   try {
-    const key = loadPrivateKey(env);
     const { url, deviceId } = hubSettings(env);
-    if (!key || !deviceId) return;
+    if (!deviceId) return;
+    const key = loadPrivateKey(env);
+    if (!key) return;
     const text = JSON.stringify(body);
     const headers = await signRequest({ deviceId, privateKey: await importPrivateKey(key), method: "POST", path, body: text });
     headers["content-type"] = "application/json";

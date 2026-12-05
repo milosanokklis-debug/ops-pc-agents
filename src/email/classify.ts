@@ -107,6 +107,7 @@ async function classifyBatch(threads: GmailThread[], rule: string, env: Env): Pr
   try {
     return await runModel(
       {
+        feed: "email",
         prompt,
         schema: SCHEMA,
         validate: (o) => {
