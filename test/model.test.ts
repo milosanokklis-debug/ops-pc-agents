@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync, mkdirSync, chmodSync } from "node:fs";
 import { join } from "node:path";
@@ -205,9 +205,13 @@ test("no images (or an empty list): argv keeps --output-format json and no strea
   assert.equal(readFileSync(join(dir, "stdin"), "utf8"), PROMPT);
 });
 
+const hubs: FakeHub[] = [];
+after(() => Promise.allSettled(hubs.map((h) => h.close())));
+
 async function withHub(env: Record<string, string | undefined>): Promise<FakeHub> {
   await main(["device", "init"], captureIo(env));
   const hub = await startFakeHub({ id: "dev-1", publicKey: await publicKeyOf(loadPrivateKey(env)!) });
+  hubs.push(hub);
   setDevice(env, "dev-1", hub.url);
   return hub;
 }

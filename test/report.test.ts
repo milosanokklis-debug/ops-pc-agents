@@ -1,4 +1,4 @@
-import { test, type TestContext } from "node:test";
+import { test, after, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { main } from "../src/cli.ts";
 import { loadPrivateKey, publicKeyOf, setDevice } from "../src/common/device.ts";
@@ -6,10 +6,15 @@ import { reportFeedHealth, reportRun } from "../src/common/report.ts";
 import { testEnv, captureIo, type TestEnv } from "./helpers/env.ts";
 import { startFakeHub, type FakeHub } from "./helpers/fake-hub.ts";
 
+// Hubs of failed tests are closed here too, so a failure never hangs the file.
+const hubs: FakeHub[] = [];
+after(() => Promise.allSettled(hubs.map((h) => h.close())));
+
 async function setup(): Promise<{ t: TestEnv; hub: FakeHub }> {
   const t = testEnv();
   await main(["device", "init"], captureIo(t.env));
   const hub = await startFakeHub({ id: "dev-1", publicKey: await publicKeyOf(loadPrivateKey(t.env)!) });
+  hubs.push(hub);
   setDevice(t.env, "dev-1", hub.url);
   return { t, hub };
 }
